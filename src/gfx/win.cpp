@@ -2716,19 +2716,19 @@ K3API void k3meshObj::uploadBuffers(k3meshUploadDesc* desc)
         bdesc.format = k3fmt::R32_UINT;
         _data->_ib = desc->gfx->CreateBuffer(&bdesc);
     }
-
+    
     bdesc.size = 3 * _data->_num_verts * sizeof(float);
     bdesc.stride = 3 * sizeof(float);
     bdesc.format = k3fmt::RGB32_FLOAT;
     _data->_vb = desc->gfx->CreateBuffer(&bdesc);
-
+    
     bdesc.size = 8 * _data->_num_verts * sizeof(float);
     bdesc.stride = 8 * sizeof(float);
     bdesc.format = k3fmt::UNKNOWN;
     bdesc.view_index = desc->view_index++;
     bdesc.shader_resource = true;
     _data->_ab = desc->gfx->CreateBuffer(&bdesc);
-
+    
     if (use_skin) {
         bdesc.size = 8 * _data->_num_verts * sizeof(float);
         bdesc.stride = 8 * sizeof(float);
@@ -2737,7 +2737,7 @@ K3API void k3meshObj::uploadBuffers(k3meshUploadDesc* desc)
         bdesc.shader_resource = true;
         _data->_sb = desc->gfx->CreateBuffer(&bdesc);
     }
-
+    
     if (_data->_num_lights) {
         bdesc.size = lbuf_size;
         bdesc.stride = sizeof(k3lightBufferData);
@@ -2746,7 +2746,7 @@ K3API void k3meshObj::uploadBuffers(k3meshUploadDesc* desc)
         bdesc.shader_resource = true;
         _data->_lb = desc->gfx->CreateBuffer(&bdesc);
     }
-
+    
     k3resource buf_res;
     desc->cmd_buf->Reset();
     if (_data->_use_ib) {
@@ -6053,6 +6053,7 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
         up_desc.up_buf = desc->up_buf;
         up_desc.view_index = desc->view_index;
         mesh->uploadBuffers(&up_desc);
+        desc->view_index = up_desc.view_index;
         
         //verts = (float*)desc->up_buf->MapForWrite(up_buf_size);
         //memcpy(verts, mesh_impl->_geom_data, geom_size);
@@ -6985,6 +6986,7 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
         up_desc.up_buf = desc->up_buf;
         up_desc.view_index = desc->view_index;
         mesh->uploadBuffers(&up_desc);
+        desc->view_index = up_desc.view_index;
     }
 
     if (mat2tex) {
