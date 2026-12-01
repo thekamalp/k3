@@ -124,7 +124,7 @@ void App::Setup()
     mdesc.view_index = view_index;
     mdesc.cmd_buf = cmd_buf;
     mdesc.up_buf = gfx->CreateUploadBuffer();
-    mdesc.name = "african-elephant-exp2.fbx";
+    mdesc.name = "african-elephant-exp3a.glb";
     mdesc.num_custom_model_props = 1;
     mdesc.custom_model_prop_name = custom_prop_names;
     mdesc.num_custom_anim_props = 2;
