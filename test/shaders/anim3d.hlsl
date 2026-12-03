@@ -265,6 +265,58 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
     uint bone_slice = bone_id / MAX_BONES_PER_SLICE;
     uint bone_in_slice = bone_id % MAX_BONES_PER_SLICE;
 
+#ifdef USE_LOAD
+    float4 bone_coord;
+    bone_coord.x = 3 * bone_in_slice;
+    bone_coord.y = obj_prop[obj_id].anim_coord.x - 0.5;
+    bone_coord.z = bone_slice;
+    bone_coord.w = 0.0;
+    float lerp_amount = frac(obj_prop[obj_id].anim_coord.x - 0.5);
+    
+    float4 rot_quat0 = texture_set[bone_tex_index].Load(bone_coord);
+    bone_coord.x += 1;
+    float4 position0 = texture_set[bone_tex_index].Load(bone_coord);
+    bone_coord.x += 1;
+    float3 scaling0 = texture_set[bone_tex_index].Load(bone_coord).xyz;
+    parent[bone_id] = (uint) (position0.w + 0.5);
+    bone_coord.y += 1;
+    float3 scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
+    bone_coord.x -= 1;
+    float3 position1 = texture_set[bone_tex_index].Load(bone_coord);
+    bone_coord.x -= 1;
+    float4 rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
+    
+    float3 scaling = lerp(scaling0, scaling1, lerp_amount);
+    float3 position = lerp(position0.xyz, position1, lerp_amount);
+    float4 rot_quat = lerp(rot_quat0, rot_quat1, lerp_amount);
+    
+    float frame_lerp = obj_prop[obj_id].anim_coord.z;
+    if (frame_lerp > 0.0) {
+        bone_coord.y = obj_prop[obj_id].anim_coord.y - 0.5;
+        lerp_amount = frac(obj_prop[obj_id].anim_coord.y - 0.5);
+    
+        rot_quat0 = texture_set[bone_tex_index].Load(bone_coord);
+        bone_coord.x += 1;
+        position0 = texture_set[bone_tex_index].Load(bone_coord);
+        bone_coord.x += 1;
+        scaling0 = texture_set[bone_tex_index].Load(bone_coord).xyz;
+        parent[bone_id] = (uint) (position0.w + 0.5);
+        bone_coord.y += 1;
+        scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
+        bone_coord.x -= 1;
+        position1 = texture_set[bone_tex_index].Load(bone_coord);
+        bone_coord.x -= 1;
+        rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
+        
+        scaling1 = lerp(scaling0, scaling1, lerp_amount);
+        position1 = lerp(position0.xyz, position1, lerp_amount);
+        rot_quat1 = lerp(rot_quat0, rot_quat1, lerp_amount);
+        
+        scaling = lerp(scaling, scaling1, frame_lerp);
+        position = lerp(position.xyz, position1, frame_lerp);
+        rot_quat = lerp(rot_quat, rot_quat1, frame_lerp);
+    }
+#else
     float3 bone_coord;
     bone_coord.x = (((float) 3* bone_in_slice) + .5);
     bone_coord.y = obj_prop[obj_id].anim_coord.x;
@@ -289,57 +341,7 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
         position.xyz = lerp(position.xyz, position1, frame_lerp);
         rot_quat = lerp(rot_quat, rot_quat1, frame_lerp);
     }
-
-    //float4 bone_coord;
-    //bone_coord.x = 3 * bone_in_slice;
-    //bone_coord.y = obj_prop[obj_id].anim_coord.x - 0.5;
-    //bone_coord.z = bone_slice;
-    //bone_coord.w = 0.0;
-    //float lerp_amount = frac(obj_prop[obj_id].anim_coord.x - 0.5);
-    //
-    //float4 rot_quat0 = texture_set[bone_tex_index].Load(bone_coord);
-    //bone_coord.x += 1;
-    //float4 position0 = texture_set[bone_tex_index].Load(bone_coord);
-    //bone_coord.x += 1;
-    //float3 scaling0 = texture_set[bone_tex_index].Load(bone_coord).xyz;
-    //parent[bone_id] = (uint) (position0.w + 0.5);
-    //bone_coord.y += 1;
-    //float3 scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
-    //bone_coord.x -= 1;
-    //float3 position1 = texture_set[bone_tex_index].Load(bone_coord);
-    //bone_coord.x -= 1;
-    //float4 rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
-    //
-    //float3 scaling = lerp(scaling0, scaling1, lerp_amount);
-    //float3 position = lerp(position0.xyz, position1, lerp_amount);
-    //float4 rot_quat = lerp(rot_quat0, rot_quat1, lerp_amount);
-    //
-    //float frame_lerp = obj_prop[obj_id].anim_coord.z;
-    //if (frame_lerp > 0.0) {
-    //    bone_coord.y = obj_prop[obj_id].anim_coord.y - 0.5;
-    //    lerp_amount = frac(obj_prop[obj_id].anim_coord.y - 0.5);
-    //
-    //    rot_quat0 = texture_set[bone_tex_index].Load(bone_coord);
-    //    bone_coord.x += 1;
-    //    position0 = texture_set[bone_tex_index].Load(bone_coord);
-    //    bone_coord.x += 1;
-    //    scaling0 = texture_set[bone_tex_index].Load(bone_coord).xyz;
-    //    parent[bone_id] = (uint) (position0.w + 0.5);
-    //    bone_coord.y += 1;
-    //    scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
-    //    bone_coord.x -= 1;
-    //    position1 = texture_set[bone_tex_index].Load(bone_coord);
-    //    bone_coord.x -= 1;
-    //    rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
-    //    
-    //    scaling1 = lerp(scaling0, scaling1, lerp_amount);
-    //    position1 = lerp(position0.xyz, position1, lerp_amount);
-    //    rot_quat1 = lerp(rot_quat0, rot_quat1, lerp_amount);
-    //    
-    //    scaling = lerp(scaling, scaling1, frame_lerp);
-    //    position = lerp(position.xyz, position1, frame_lerp);
-    //    rot_quat = lerp(rot_quat, rot_quat1, frame_lerp);
-    //}
+#endif
 
     rot_quat = normalize(rot_quat);
     

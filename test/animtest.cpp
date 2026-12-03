@@ -3,6 +3,8 @@
 
 #include <k3.h>
 
+#define GPU_ANIMATION
+
 struct obj_prop_t {
     float world[16];
     float iworld[16];
@@ -55,9 +57,12 @@ private:
     k3buffer cb_camera[NUM_VERSIONS];
     k3uploadBuffer cb_obj_upload[NUM_VERSIONS];
     k3buffer cb_obj[NUM_VERSIONS];
-    //k3uploadBuffer cb_bone_upload[NUM_VERSIONS];
-    //k3buffer cb_bone[NUM_VERSIONS];
+#ifdef GPU_ANIMATION
     k3buffer cb_bone;
+#else
+    k3uploadBuffer cb_bone_upload[NUM_VERSIONS];
+    k3buffer cb_bone[NUM_VERSIONS];
+#endif
 
     k3timer timer;
 
@@ -108,7 +113,8 @@ void App::Setup()
 
     gfx = win->GetGfx();
     printf("Adapter: %s\n", gfx->AdapterName());
-    if (gfx->GetNonNormalizedSamplerSupport()) {
+    bool non_norm_sapler_supported = gfx->GetNonNormalizedSamplerSupport();
+    if (non_norm_sapler_supported) {
         printf("Non-normalized sampler supported\n");
     } else {
         printf("Non-normalized sampler not supported, update driver\n");
@@ -191,23 +197,26 @@ void App::Setup()
     }
     uint32_t num_bones = scene->getNumBones();
     if (num_bones) {
-        //for (i = 0; i < NUM_VERSIONS; i++) {
-        //    cb_bone_upload[i] = gfx->CreateUploadBuffer();
-        //    cb_bone_upload[i]->MapForWrite(num_bones * 32 * sizeof(float));
-        //    cb_bone_upload[i]->Unmap();
-        //    bdesc.view_index = view_index++;
-        //    bdesc.size = num_bones * 32 * sizeof(float);
-        //    bdesc.shader_resource = true;
-        //    bdesc.shader_writable = true;
-        //    bdesc.stride = 32 * sizeof(float);
-        //    cb_bone[i] = gfx->CreateBuffer(&bdesc);
-        //}
+#ifdef GPU_ANIMATION
         bdesc.view_index = view_index++;
         bdesc.size = num_bones * 32 * sizeof(float);
         bdesc.shader_resource = true;
         bdesc.shader_writable = true;
         bdesc.stride = 32 * sizeof(float);
         cb_bone = gfx->CreateBuffer(&bdesc);
+#else
+        for (i = 0; i < NUM_VERSIONS; i++) {
+            cb_bone_upload[i] = gfx->CreateUploadBuffer();
+            cb_bone_upload[i]->MapForWrite(num_bones * 32 * sizeof(float));
+            cb_bone_upload[i]->Unmap();
+            bdesc.view_index = view_index++;
+            bdesc.size = num_bones * 32 * sizeof(float);
+            bdesc.shader_resource = true;
+            bdesc.shader_writable = true;
+            bdesc.stride = 32 * sizeof(float);
+            cb_bone[i] = gfx->CreateBuffer(&bdesc);
+        }
+#endif
 
         k3viewDesc vdesc = { 0 };
         vdesc.view_index = view_index++;
@@ -354,7 +363,8 @@ void App::Setup()
     terrain_state = gfx->CreateGfxState(&state_desc);
 
     k3computeStateDesc cs_state_desc = { 0 };
-    k3shader cs = gfx->CreateShaderFromCompiledFile("anim3d_cs.cso");
+    const char* cs_file_name = (non_norm_sapler_supported) ? "anim3d_cs.cso" : "anim3d_load_cs.cso";
+    k3shader cs = gfx->CreateShaderFromCompiledFile(cs_file_name);
     sdesc.filter = k3texFilter::MIN_MAG_LINEAR_MIP_POINT;
     sdesc.addr_u = k3texAddr::CLAMP;
     sdesc.addr_v = k3texAddr::CLAMP;
@@ -521,9 +531,11 @@ void App::UpdateResources(uint32_t v)
     uint32_t num_anims = scene->getNumAnims();
     uint32_t delta_t = timer->GetDeltaTime();
     uint32_t t = timer->GetTime();
-    //if (num_anims) {
-    //    scene->setAnimation(anim, t, k3meshObj::ANIM_FLAG_MORPHED);
-    //}
+#ifndef GPU_ANIMATION
+    if (num_anims) {
+        scene->setAnimation(anim, t, k3meshObj::ANIM_FLAG_MORPHED);
+    }
+#endif
 
     uint32_t i;
     uint32_t num_objects = scene->getNumObjects();
@@ -554,12 +566,14 @@ void App::UpdateResources(uint32_t v)
     }
     cb_obj_upload[v]->Unmap();
 
-    //uint32_t num_bones = scene->getNumBones();
-    //if (num_bones) {
-    //    float* bone_data = (float*)cb_bone_upload[v]->MapForWrite(num_bones * 32 * sizeof(float));
-    //    scene->genBoneMatrices(bone_data, true);
-    //    cb_bone_upload[v]->Unmap();
-    //}
+#ifndef GPU_ANIMATION
+    uint32_t num_bones = scene->getNumBones();
+    if (num_bones) {
+        float* bone_data = (float*)cb_bone_upload[v]->MapForWrite(num_bones * 32 * sizeof(float));
+        scene->genBoneMatrices(bone_data, true);
+        cb_bone_upload[v]->Unmap();
+    }
+#endif
 
     k3resource buffer_resource;
     buffer_resource = cb_camera[v]->GetResource();
@@ -570,12 +584,14 @@ void App::UpdateResources(uint32_t v)
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadBuffer(cb_obj_upload[v], buffer_resource);
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_RESOURCE);
-    //if (cb_bone[v] != NULL) {
-    //    buffer_resource = cb_bone[v]->GetResource();
-    //    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
-    //    cmd_buf->UploadBuffer(cb_bone_upload[v], buffer_resource);
-    //    cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_RESOURCE);
-    //}
+#ifndef GPU_ANIMATION
+    if (cb_bone[v] != NULL) {
+        buffer_resource = cb_bone[v]->GetResource();
+        cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
+        cmd_buf->UploadBuffer(cb_bone_upload[v], buffer_resource);
+        cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_RESOURCE);
+    }
+#endif
 }
 
 void App::Keyboard(k3key k, char c, k3keyState state)
@@ -646,6 +662,7 @@ void App::Display()
     fence->WaitGpuFence(version - NUM_VERSIONS);
     UpdateResources(v);
 
+#ifdef GPU_ANIMATION
     if (scene->getNumBones()) {
         cmd_buf->TransitionResource(cb_bone->GetResource(), k3resourceState::UAV);
         cmd_buf->SetComputeState(compute_bones);
@@ -656,6 +673,7 @@ void App::Display()
         cmd_buf->SetComputeConstantBuffer(5, cb_bone);
         cmd_buf->ComputeDispatch(1, 1, 1);
     }
+#endif
 
     k3buffer index_buf = scene->getIndexBuffer();
     cmd_buf->TransitionResource(depth_surf->GetResource(), k3resourceState::RENDER_TARGET);
@@ -672,8 +690,11 @@ void App::Display()
     cmd_buf->SetConstantBuffer(2, cb_obj[v]);
     cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
     if (scene->getNumBones()) {
-        //cmd_buf->SetConstantBuffer(5, cb_bone[v]);
+#ifdef GPU_ANIMATION
         cmd_buf->SetConstantBuffer(5, cb_bone);
+#else
+        cmd_buf->SetConstantBuffer(5, cb_bone[v]);
+#endif
     }
     cmd_buf->SetDrawPrim(k3drawPrimType::TRIANGLELIST);
     cmd_buf->SetViewToSurface(back_buffer_resource);
