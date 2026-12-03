@@ -78,7 +78,7 @@ cbuffer object : register(b1)
 
 StructuredBuffer<object_t> obj_prop : register(t0);
 
-Texture2D<float4> texture_set[] : register(t3);
+Texture2DArray<float4> texture_set[] : register(t3);
 
 StructuredBuffer<light_t> light : register(t1);
 
@@ -121,7 +121,7 @@ VS2PS vs_main(VS_IN i)
 
 float4 ps_main(VS2PS i) : SV_Target
 {
-    float2 uv = i.texcoord;
+    float3 uv = float3(i.texcoord, 0.0);
     float3 light_dir = normalize(i.light.xyz);
     float3 normal;
     float4 color;
@@ -256,14 +256,19 @@ groupshared uint parent[128];
 [numthreads(128,1,1)]
 void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
 {
+    const uint MAX_BONES_PER_SLICE = 32;
     uint bone_id = dispatch_id.x;
     uint obj_id = dispatch_id.y;
     uint bone_tex_index = obj_prop[obj_id].bone_tex_index;
 
     // Sample the key frame
-    float2 bone_coord;
-    bone_coord.x = (((float) 3*bone_id) + .5);
+    uint bone_slice = bone_id / MAX_BONES_PER_SLICE;
+    uint bone_in_slice = bone_id % MAX_BONES_PER_SLICE;
+
+    float3 bone_coord;
+    bone_coord.x = (((float) 3* bone_in_slice) + .5);
     bone_coord.y = obj_prop[obj_id].anim_coord.x;
+    bone_coord.z = bone_slice;
     
     float4 rot_quat = texture_set[bone_tex_index].SampleLevel(sampleLinear, bone_coord, 0.0);
     bone_coord.x += 1.0;
@@ -277,7 +282,7 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
         bone_coord.y = obj_prop[obj_id].anim_coord.y;
         float3 scaling1 = texture_set[bone_tex_index].SampleLevel(sampleLinear, bone_coord, 0.0).xyz;
         bone_coord.x -= 1.0;
-        float3 position1 = texture_set[bone_tex_index].SampleLevel(sampleLinear, bone_coord, 0.0);
+        float3 position1 = texture_set[bone_tex_index].SampleLevel(sampleLinear, bone_coord, 0.0).xyz;
         bone_coord.x -= 1.0;
         float4 rot_quat1 = texture_set[bone_tex_index].SampleLevel(sampleLinear, bone_coord, 0.0);
         scaling = lerp(scaling, scaling1, frame_lerp);
@@ -285,10 +290,11 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
         rot_quat = lerp(rot_quat, rot_quat1, frame_lerp);
     }
 
-    //uint3 bone_coord;
-    //bone_coord.x = 3 * bone_id;
+    //float4 bone_coord;
+    //bone_coord.x = 3 * bone_in_slice;
     //bone_coord.y = obj_prop[obj_id].anim_coord.x - 0.5;
-    //bone_coord.z = 0;
+    //bone_coord.z = bone_slice;
+    //bone_coord.w = 0.0;
     //float lerp_amount = frac(obj_prop[obj_id].anim_coord.x - 0.5);
     //
     //float4 rot_quat0 = texture_set[bone_tex_index].Load(bone_coord);
@@ -338,10 +344,11 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
     rot_quat = normalize(rot_quat);
     
     // Load the inverse bind pose matrix
-    uint3 pose_coord;
-    pose_coord.x = 3 * bone_id;
+    uint4 pose_coord;
+    pose_coord.x = 3 * bone_in_slice;
     pose_coord.y = 0;
-    pose_coord.z = 0;
+    pose_coord.z = bone_slice;
+    pose_coord.w = 0;
 
     float4x4 inv_bind_pose;
     inv_bind_pose[0] = texture_set[bone_tex_index].Load(pose_coord);
@@ -408,7 +415,7 @@ VS2PS terrain_vs(TERRAIN_VS_IN i)
 
 float4 terrain_ps(VS2PS i) : SV_Target
 {
-    float2 uv = i.texcoord;
+    float3 uv = float3(i.texcoord, 0.0);
     float3 light_dir = normalize(i.light.xyz);
     float3 normal;
     float4 color;
@@ -416,8 +423,10 @@ float4 terrain_ps(VS2PS i) : SV_Target
     uint normal_texture_index = 1;
     uint rotate_texture_index = 2;
     if (rotate_texture_index != 0xffffffff) {
-        float2 uv2 = 17.0 * uv / 7.0;
-        float rot_amount = texture_set[rotate_texture_index].Sample(sampleLinear, uv2);
+        float3 uv2;
+        uv2.xy = 17.0 * uv.xy / 7.0;
+        uv2.z = uv.z;
+        float rot_amount = texture_set[rotate_texture_index].Sample(sampleLinear, uv2).x;
         rot_amount = trunc(24.0 * rot_amount);
         rot_amount = rot_amount / 24.0;
         rot_amount = rot_amount * 2 * 3.14159;
@@ -425,7 +434,7 @@ float4 terrain_ps(VS2PS i) : SV_Target
         float s = sin(rot_amount);
         float2x2 rot_mat = float2x2(c, -s, s, c);
         //uv = frac(uv) - 0.5;
-        uv = mul(rot_mat, uv);
+        uv.xy = mul(rot_mat, uv.xy);
         //uv = uv + 0.5;
     }
     if (diffuse_texture_index != 0xffffffff)

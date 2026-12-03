@@ -630,7 +630,15 @@ K3API void k3cmdBufObj::UploadImage(k3uploadImage img, k3resource resource)
             src.PlacedFootprint.Footprint.Height >>= 1;
         }
     } else {
-        _data->_cmd_list->CopyTextureRegion(&dst, 0, 0, 0, &src, NULL);
+        uint32_t num_slices = src.PlacedFootprint.Footprint.Depth;
+        src.PlacedFootprint.Footprint.Depth = 1;
+        uint32_t slice_pitch = img->GetSlicePitch();
+        uint32_t i;
+        for (i = 0; i < num_slices; i++) {
+            dst.SubresourceIndex = i;
+            _data->_cmd_list->CopyTextureRegion(&dst, 0, 0, 0, &src, NULL);
+            src.PlacedFootprint.Offset += slice_pitch;
+        }
     }
 }
 
@@ -3667,7 +3675,7 @@ K3API k3surf k3gfxObj::CreateSurfaceAlias(k3resource resource, k3viewDesc* rtv_d
         dx12_desc_handle.ptr += (srv_desc->view_index * desc_size);
         dx12_gpu_desc_handle.ptr += (srv_desc->view_index * desc_size);
         uint32_t max_array_size = resource_impl->_depth - srv_desc->array_start;
-        uint32_t array_size = (srv_desc->array_size > max_array_size) ? max_array_size : srv_desc->array_size;
+        uint32_t array_size = (srv_desc->array_size > max_array_size || srv_desc->array_size == 0) ? max_array_size : srv_desc->array_size;
         D3D12_SHADER_RESOURCE_VIEW_DESC dx12_srv_desc = { };
         dx12_srv_desc.Format = k3win32Dx12WinImpl::ConvertToDXGIFormat(resource_impl->_format, k3DxgiSurfaceType::COLOR);
         dx12_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;

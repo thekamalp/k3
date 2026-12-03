@@ -1057,6 +1057,7 @@ k3meshImpl::k3meshImpl()
     _num_anim_custom_props = 0;
     _num_custom_prop_strings = 0;
     _num_models = 0;
+    _num_verts = 0;
     _num_tris = 0;
     _num_textures = 0;
     _num_cameras = 0;
@@ -1065,8 +1066,10 @@ k3meshImpl::k3meshImpl()
     _num_bones = 0;
     _num_anims = 0;
     _num_static_models = 0;
+    _num_static_lights = 0;
     _geom_data = NULL;
     _mesh_start = NULL;
+    _bone_start = NULL;
     _model = NULL;
     _model_custom_props = NULL;
     _empty_custom_props = NULL;
@@ -1084,6 +1087,7 @@ k3meshImpl::k3meshImpl()
     _sb = NULL;
     _lb = NULL;
     _bt = NULL;
+    _use_ib = false;
 }
 
 k3meshImpl::~k3meshImpl()
@@ -1095,6 +1099,10 @@ k3meshImpl::~k3meshImpl()
     if (_mesh_start) {
         delete[] _mesh_start;
         _mesh_start = NULL;
+    }
+    if (_bone_start) {
+        delete[] _bone_start;
+        _bone_start = NULL;
     }
     if (_model) {
         delete[] _model;
@@ -1263,6 +1271,26 @@ K3API uint32_t k3meshObj::getMeshNumPrims(uint32_t mesh)
         uint32_t num_prims = (mesh == _data->_num_meshes - 1) ? _data->_num_tris : _data->_mesh_start[mesh + 1];
         num_prims -= _data->_mesh_start[mesh];
         return num_prims;
+    } else {
+        return 0;
+    }
+}
+
+K3API uint32_t k3meshObj::getMeshStartBone(uint32_t mesh)
+{
+    if (mesh < _data->_num_meshes) {
+        return _data->_bone_start[mesh];
+    } else {
+        return 0;
+    }
+}
+
+K3API uint32_t k3meshObj::getMeshNumBones(uint32_t mesh)
+{
+    if (mesh < _data->_num_meshes) {
+        uint32_t num_bones = (mesh == _data->_num_meshes - 1) ? _data->_num_bones : _data->_bone_start[mesh + 1];
+        num_bones -= _data->_bone_start[mesh];
+        return num_bones;
     } else {
         return 0;
     }
@@ -1994,7 +2022,7 @@ K3API void k3meshObj::setAnimation(uint32_t anim_index, uint32_t time_msec, uint
             obj_id = _data->_anim[anim_index].anim_objs[obj_index].id;
         } else {
             obj_type = k3fbxObjType::MESH;
-            obj_id = obj_index;
+            obj_id = _data->_anim[anim_index].obj_offset + obj_index;
         }
 
         if (_data->_bones) {
@@ -2566,24 +2594,46 @@ K3API const float* k3meshObj::getVertSkin(uint32_t model, uint32_t vert)
 
 K3API void k3meshObj::genBoneTexture(k3gfx gfx, k3cmdBuf cmd_buf, k3viewDesc* vdesc)
 {
+    const uint32_t MAX_BONES_PER_SLICE = 32;
     k3resourceDesc rdesc = { 0 };
-    rdesc.width = 3 * _data->_num_bones;
+    if (_data->_num_bones <= MAX_BONES_PER_SLICE) {
+        rdesc.width = 3 * _data->_num_bones;
+        rdesc.depth = 1;
+    } else {
+        rdesc.width = 3 * MAX_BONES_PER_SLICE;
+        rdesc.depth = (_data->_num_bones + MAX_BONES_PER_SLICE - 1) / MAX_BONES_PER_SLICE;
+    }
+    // Loop through all of the animations to find the one that extends keyframes the greatest
+    rdesc.height = 0;
+    uint32_t i, cur_height;
+    for (i = 0; i < _data->_num_anims; i++) {
+        cur_height = _data->_anim[i].keyframe_offset + _data->_anim[i].num_keyframes;
+        if (rdesc.height < cur_height) {
+            rdesc.height = cur_height;
+        }
+    }
     // The first row contains the inverse bone pose matrix (first 3 rows; last row assumed to be (0,0,0,1)
-    rdesc.height = 1 + _data->_anim[_data->_num_anims - 1].keyframe_offset + _data->_anim[_data->_num_anims - 1].num_keyframes;
-    rdesc.depth = 1;
+    rdesc.height = 1 + rdesc.height;
     rdesc.format = k3fmt::RGBA32_FLOAT;
     rdesc.mip_levels = 1;
     rdesc.num_samples = 1;
+    bool was_array = vdesc->is_array;
+    vdesc->is_array = true;  // Bone texture must be an array
     _data->_bt = gfx->CreateSurface(&rdesc, NULL, vdesc, NULL);
+    vdesc->is_array = was_array;  // restore is_array parameter
     k3uploadImage up_bone_texture = gfx->CreateUploadImage();
     up_bone_texture->SetDimensions(rdesc.width, rdesc.height, rdesc.depth, rdesc.format);
     uint32_t bone_tex_pitch = up_bone_texture->GetPitch() / sizeof(float);
+    uint32_t bone_tex_slice_pitch = up_bone_texture->GetSlicePitch() / sizeof(float);
     float* up_bone = (float*)up_bone_texture->MapForWrite();
 
-    uint32_t i, j, a = 0;
+    uint32_t j, a = 0;
     float* cur_bone = up_bone;
     // First fill in the inverse bind pose matrix
     for (i = 0; i < _data->_num_bones; i++) {
+        uint32_t tex_slice = i / MAX_BONES_PER_SLICE;
+        uint32_t tex_col = i % MAX_BONES_PER_SLICE;
+        cur_bone = up_bone + tex_slice * bone_tex_slice_pitch + tex_col * 12;
         cur_bone[0] = _data->_bones[i].inv_bind_pose[0];
         cur_bone[1] = _data->_bones[i].inv_bind_pose[1];
         cur_bone[2] = _data->_bones[i].inv_bind_pose[2];
@@ -2596,32 +2646,55 @@ K3API void k3meshObj::genBoneTexture(k3gfx gfx, k3cmdBuf cmd_buf, k3viewDesc* vd
         cur_bone[9] = _data->_bones[i].inv_bind_pose[9];
         cur_bone[10] = _data->_bones[i].inv_bind_pose[10];
         cur_bone[11] = _data->_bones[i].inv_bind_pose[11];
-        cur_bone += 12;
     }
     // Fill animation keys (rotation/position/scaling)
-    for (j = 1; j < rdesc.height; j++) {
-        while (a < _data->_num_anims && ((j - 1) - _data->_anim[a].keyframe_offset) >= _data->_anim[a].num_keyframes) {
-            a++;
-        }
-        cur_bone = up_bone + j * bone_tex_pitch;
-        uint32_t src_row_start = ((j - 1) - _data->_anim[a].keyframe_offset) * _data->_num_bones;
-        for (i = 0; i < _data->_num_bones; i++) {
-            float parent = (_data->_bones[i].parent >= _data->_num_bones) ? 1024 : _data->_bones[i].parent;
-            cur_bone[0] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[0];
-            cur_bone[1] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[1];
-            cur_bone[2] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[2];
-            cur_bone[3] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[3];
-            cur_bone[4] = _data->_anim[a].bone_data[src_row_start + i].position[0];
-            cur_bone[5] = _data->_anim[a].bone_data[src_row_start + i].position[1];
-            cur_bone[6] = _data->_anim[a].bone_data[src_row_start + i].position[2];
-            cur_bone[7] = parent;
-            cur_bone[8] = _data->_anim[a].bone_data[src_row_start + i].scaling[0];
-            cur_bone[9] = _data->_anim[a].bone_data[src_row_start + i].scaling[1];
-            cur_bone[10] = _data->_anim[a].bone_data[src_row_start + i].scaling[2];
-            cur_bone[11] = parent;
-            cur_bone += 12;
+    for (a = 0; a < _data->_num_anims; a++) {
+        for (j = 0; j < _data->_anim[a].num_keyframes; j++) {
+            uint32_t tex_row = j + _data->_anim[a].keyframe_offset + 1;
+            uint32_t src_row_start = j * _data->_anim[a].num_anim_objs;
+            for (i = 0; i < _data->_anim[a].num_anim_objs; i++) {
+                float parent = (_data->_bones[i].parent >= _data->_anim[a].num_anim_objs) ? 1024 : _data->_bones[i].parent;
+                uint32_t tex_slice = (_data->_anim[a].obj_offset + i) / MAX_BONES_PER_SLICE;
+                uint32_t tex_col = (_data->_anim[a].obj_offset + i) % MAX_BONES_PER_SLICE;
+                cur_bone = up_bone + tex_slice * bone_tex_slice_pitch + tex_row * bone_tex_pitch + tex_col * 12;
+                cur_bone[0] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[0];
+                cur_bone[1] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[1];
+                cur_bone[2] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[2];
+                cur_bone[3] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[3];
+                cur_bone[4] = _data->_anim[a].bone_data[src_row_start + i].position[0];
+                cur_bone[5] = _data->_anim[a].bone_data[src_row_start + i].position[1];
+                cur_bone[6] = _data->_anim[a].bone_data[src_row_start + i].position[2];
+                cur_bone[7] = parent;
+                cur_bone[8] = _data->_anim[a].bone_data[src_row_start + i].scaling[0];
+                cur_bone[9] = _data->_anim[a].bone_data[src_row_start + i].scaling[1];
+                cur_bone[10] = _data->_anim[a].bone_data[src_row_start + i].scaling[2];
+                cur_bone[11] = parent;
+            }
         }
     }
+    //for (j = 1; j < rdesc.height; j++) {
+    //    while (a < _data->_num_anims && ((j - 1) - _data->_anim[a].keyframe_offset) >= _data->_anim[a].num_keyframes) {
+    //        a++;
+    //    }
+    //    cur_bone = up_bone + j * bone_tex_pitch;
+    //    uint32_t src_row_start = ((j - 1) - _data->_anim[a].keyframe_offset) * _data->_num_bones;
+    //    for (i = 0; i < _data->_num_bones; i++) {
+    //        float parent = (_data->_bones[i].parent >= _data->_num_bones) ? 1024 : _data->_bones[i].parent;
+    //        cur_bone[0] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[0];
+    //        cur_bone[1] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[1];
+    //        cur_bone[2] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[2];
+    //        cur_bone[3] = _data->_anim[a].bone_data[src_row_start + i].rot_quat[3];
+    //        cur_bone[4] = _data->_anim[a].bone_data[src_row_start + i].position[0];
+    //        cur_bone[5] = _data->_anim[a].bone_data[src_row_start + i].position[1];
+    //        cur_bone[6] = _data->_anim[a].bone_data[src_row_start + i].position[2];
+    //        cur_bone[7] = parent;
+    //        cur_bone[8] = _data->_anim[a].bone_data[src_row_start + i].scaling[0];
+    //        cur_bone[9] = _data->_anim[a].bone_data[src_row_start + i].scaling[1];
+    //        cur_bone[10] = _data->_anim[a].bone_data[src_row_start + i].scaling[2];
+    //        cur_bone[11] = parent;
+    //        cur_bone += 12;
+    //    }
+    //}
 
     up_bone_texture->Unmap();
 
@@ -4890,9 +4963,14 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
     k3meshImpl* mesh_impl = mesh->getImpl();
     mesh_impl->_num_meshes = fbx.num_meshes;
     mesh_impl->_mesh_start = new uint32_t[fbx.num_meshes];
+    mesh_impl->_bone_start = new uint32_t[fbx.num_meshes];
+    uint32_t i;
+    for (i = 0; i < fbx.num_meshes; i++) {
+        mesh_impl->_bone_start[i] = 0;
+    }
 
     uint32_t num_tris = 0;
-    uint32_t i, o = 0;
+    uint32_t o = 0;
     for (i = 0; i < fbx.num_indices; i++) {
         if (o < fbx.num_meshes && i >= fbx.mesh[o].start) {
             mesh_impl->_mesh_start[o] = num_tris;
@@ -5396,6 +5474,7 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
             mesh_impl->_anim[anim_id].bone_flag = NULL;
             mesh_impl->_anim[anim_id].anim_objs = NULL;
             mesh_impl->_anim[anim_id].keyframe_offset = 0;
+            mesh_impl->_anim[anim_id].obj_offset = 0;
             memcpy(mesh_impl->_anim_custom_props + anim_id * mesh_impl->_num_anim_custom_props, fbx.anim_custom_prop + fbx_anim_id * custom_props.num_anim_custom_props, custom_props.num_anim_custom_props * sizeof(k3flint32));
             obj_id = ~0x0;
             // Find the next object we are animating
@@ -5479,6 +5558,7 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
             } else {
                 mesh_impl->_anim[anim_id].keyframe_offset = 0;
             }
+            mesh_impl->_anim[anim_id].obj_offset = 0;
             //mesh_impl->_anim[anim_id].keyframe_delta_msec /= mesh_impl->_anim[anim_id].num_keyframes;
             strncpy(mesh_impl->_anim[anim_id].name, fbx.anim_layer[fbx_anim_id].name, K3_FBX_MAX_NAME_LENGTH);
             if (use_skin) {
@@ -6600,11 +6680,13 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
     k3meshImpl* mesh_impl = mesh->getImpl();
     mesh_impl->_num_meshes = scene->mNumMeshes;
     mesh_impl->_mesh_start = new uint32_t[mesh_impl->_num_meshes];
+    mesh_impl->_bone_start = new uint32_t[mesh_impl->_num_meshes];
     mesh_impl->_num_verts = 0;
     mesh_impl->_num_tris = 0;
     mesh_impl->_num_bones = 0;
     for (i = 0; i < mesh_impl->_num_meshes; i++) {
         mesh_impl->_mesh_start[i] = mesh_impl->_num_verts;
+        mesh_impl->_bone_start[i] = 0;
         mesh_impl->_num_verts += scene->mMeshes[i]->mNumVertices;
         mesh_impl->_num_tris += scene->mMeshes[i]->mNumFaces;
     }
@@ -6831,6 +6913,7 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
             } else {
                 mesh_impl->_anim[i].keyframe_offset = 0;
             }
+            mesh_impl->_anim[i].obj_offset = 0;
             double keyframe_delta_msec = anim_duration_msec / (mesh_impl->_anim[i].num_keyframes - 1);
             double keyframe_delta_tick = min_interval_ticks; // should be the same as ths: (ticks_per_sec* keyframe_delta_msec) / 1000.0;
             mesh_impl->_anim[i].keyframe_delta_msec = keyframe_delta_msec;
@@ -6994,6 +7077,279 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
     }
     aiReleaseImport(scene);
     return mesh;
+}
+
+K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
+{
+    k3mesh mesh = new k3meshObj;
+    k3meshImpl* mesh_impl = mesh->getImpl();
+    const k3meshImpl* src_mesh_impl = desc->meshes[0]->getImpl();
+
+    uint32_t m;
+    bool use_skin = (src_mesh_impl->_num_anims > 0);
+    mesh_impl->_num_model_custom_props = src_mesh_impl->_num_model_custom_props;
+    mesh_impl->_num_anim_custom_props = src_mesh_impl->_num_anim_custom_props;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        mesh_impl->_num_meshes += src_mesh_impl->_num_meshes;
+        mesh_impl->_num_verts += src_mesh_impl->_num_verts;
+        mesh_impl->_num_custom_prop_strings += src_mesh_impl->_num_custom_prop_strings;
+        mesh_impl->_num_models += src_mesh_impl->_num_models;
+        mesh_impl->_num_tris += src_mesh_impl->_num_tris;
+        mesh_impl->_num_textures += src_mesh_impl->_num_textures;
+        mesh_impl->_num_cameras += src_mesh_impl->_num_cameras;
+        mesh_impl->_num_lights += src_mesh_impl->_num_lights;
+        mesh_impl->_num_empties += src_mesh_impl->_num_empties;
+        mesh_impl->_num_bones += src_mesh_impl->_num_bones;
+        mesh_impl->_num_anims += src_mesh_impl->_num_anims;
+        mesh_impl->_num_static_models += src_mesh_impl->_num_static_models;
+        mesh_impl->_num_static_lights += src_mesh_impl->_num_static_lights;
+        if (!src_mesh_impl->_use_ib) {
+            k3error::Handler("All meshes must use index buffer when concatenating", "k3gfxObj::CreateMeshConcat");
+            return NULL;
+        }
+        if ((use_skin && src_mesh_impl->_num_anims == 0) || (!use_skin && src_mesh_impl->_num_anims != 0)) {
+            k3error::Handler("Cannot concatenate meshes that skin with ones that do not", "k3gfxObj::CreateMeshConcat");
+            return NULL;
+        }
+        if ((mesh_impl->_num_model_custom_props != src_mesh_impl->_num_model_custom_props) || (mesh_impl->_num_anim_custom_props != src_mesh_impl->_num_anim_custom_props)) {
+            k3error::Handler("Cannot concatenate meshes with different number of custom properties", "k3gfxObj::CreateMeshConcat");
+            return NULL;
+        }
+    }
+
+    mesh_impl->_mesh_start = new uint32_t[mesh_impl->_num_meshes];
+    mesh_impl->_bone_start = new uint32_t[mesh_impl->_num_meshes];
+    mesh_impl->_textures = new k3surf[mesh_impl->_num_textures];
+    mesh_impl->_model = new k3meshModel[mesh_impl->_num_models];
+    if (mesh_impl->_num_bones) {
+        mesh_impl->_bones = new k3bone[mesh_impl->_num_bones];
+    }
+    if (mesh_impl->_num_anims) {
+        mesh_impl->_anim = new k3anim[mesh_impl->_num_anims];
+    }
+    mesh_impl->_use_ib = true;
+    uint32_t vert_size = (use_skin) ? 19 : 11;
+    uint32_t geom_size = vert_size * mesh_impl->_num_verts * sizeof(float) + ((mesh_impl->_use_ib) ? 3 * mesh_impl->_num_tris * sizeof(uint32_t) : 0);
+    mesh_impl->_geom_data = new float[geom_size / sizeof(float)];
+    memset(mesh_impl->_geom_data, 0, geom_size);
+    mesh_impl->_cameras = (mesh_impl->_num_cameras) ? new k3camera[mesh_impl->_num_cameras] : NULL;
+    mesh_impl->_lights = (mesh_impl->_num_lights) ? new k3light[mesh_impl->_num_lights] : NULL;
+
+    uint32_t i, dst_i = 0;
+    uint32_t num_verts_so_far = 0;
+    uint32_t num_bones_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_meshes; i++, dst_i++) {
+            mesh_impl->_mesh_start[dst_i] = num_verts_so_far + src_mesh_impl->_mesh_start[i];
+            mesh_impl->_bone_start[dst_i] = num_bones_so_far + src_mesh_impl->_bone_start[i];
+        }
+        num_verts_so_far += src_mesh_impl->_num_verts;
+        num_bones_so_far += src_mesh_impl->_num_bones;
+    }
+
+    dst_i = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_textures; i++, dst_i++) {
+            mesh_impl->_textures[dst_i] = src_mesh_impl->_textures[i];
+        }
+    }
+
+    // For models and lights, first do static ones, then dynamic
+    dst_i = 0;
+    uint32_t num_models_so_far = 0;
+    uint32_t num_meshes_so_far = 0;
+    uint32_t num_textures_so_far = 0;
+    uint32_t num_prims_so_far = 0;
+    num_verts_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_static_models; i++, dst_i++) {
+            mesh_impl->_model[dst_i] = src_mesh_impl->_model[i];
+            mesh_impl->_model[dst_i].mesh_index += num_meshes_so_far;
+            mesh_impl->_model[dst_i].diffuse_map_index += num_textures_so_far;
+            mesh_impl->_model[dst_i].normal_map_index += num_textures_so_far;
+            mesh_impl->_model[dst_i].parent += num_models_so_far;
+            mesh_impl->_model[dst_i].prim_start += num_prims_so_far;
+            mesh_impl->_model[dst_i].vert_start += num_verts_so_far;
+        }
+        num_models_so_far += src_mesh_impl->_num_models;
+        num_meshes_so_far += src_mesh_impl->_num_meshes;
+        num_textures_so_far += src_mesh_impl->_num_textures;
+        num_prims_so_far += src_mesh_impl->_num_tris;
+        num_verts_so_far += src_mesh_impl->_num_verts;
+    }
+
+    num_models_so_far = 0;
+    num_meshes_so_far = 0;
+    num_textures_so_far = 0;
+    num_prims_so_far = 0;
+    num_verts_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = src_mesh_impl->_num_static_models; i < src_mesh_impl->_num_models; i++, dst_i++) {
+            mesh_impl->_model[dst_i] = src_mesh_impl->_model[i];
+            mesh_impl->_model[dst_i].mesh_index += num_meshes_so_far;
+            mesh_impl->_model[dst_i].diffuse_map_index += num_textures_so_far;
+            mesh_impl->_model[dst_i].normal_map_index += num_textures_so_far;
+            mesh_impl->_model[dst_i].parent += num_models_so_far;
+            mesh_impl->_model[dst_i].prim_start += num_prims_so_far;
+            mesh_impl->_model[dst_i].vert_start += num_verts_so_far;
+        }
+        num_models_so_far += src_mesh_impl->_num_models;
+        num_meshes_so_far += src_mesh_impl->_num_meshes;
+        num_textures_so_far += src_mesh_impl->_num_textures;
+        num_prims_so_far += src_mesh_impl->_num_tris;
+        num_verts_so_far += src_mesh_impl->_num_verts;
+    }
+
+    dst_i = 0;
+    num_models_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_static_lights; i++, dst_i++) {
+            mesh_impl->_lights[dst_i] = src_mesh_impl->_lights[i];
+            mesh_impl->_lights[dst_i].parent += num_models_so_far;
+        }
+        num_models_so_far += src_mesh_impl->_num_models;
+    }
+
+    num_models_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = src_mesh_impl->_num_static_lights; i < src_mesh_impl->_num_lights; i++, dst_i++) {
+            mesh_impl->_lights[dst_i] = src_mesh_impl->_lights[i];
+            mesh_impl->_lights[dst_i].parent += num_models_so_far;
+        }
+        num_models_so_far += src_mesh_impl->_num_models;
+    }
+
+    dst_i = 0;
+    num_bones_so_far = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_bones; i++, dst_i++) {
+            mesh_impl->_bones[dst_i] = src_mesh_impl->_bones[i];
+            mesh_impl->_bones[dst_i].parent += num_bones_so_far;
+        }
+        num_bones_so_far += src_mesh_impl->_num_bones;
+    }
+
+    dst_i = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for (i = 0; i < src_mesh_impl->_num_anims; i++, dst_i++) {
+            mesh_impl->_anim[dst_i] = src_mesh_impl->_anim[i];
+            if (src_mesh_impl->_anim[i].anim_objs) {
+                mesh_impl->_anim[dst_i].anim_objs = new k3animObj[mesh_impl->_anim[dst_i].num_anim_objs];
+                memcpy(mesh_impl->_anim[dst_i].anim_objs, src_mesh_impl->_anim[i].anim_objs, mesh_impl->_anim[dst_i].num_anim_objs * sizeof(k3animObj));
+            }
+            if (src_mesh_impl->_anim[i].bone_data) {
+                mesh_impl->_anim[dst_i].bone_data = new k3boneData[mesh_impl->_anim[dst_i].num_keyframes * mesh_impl->_anim[dst_i].num_anim_objs];
+                memcpy(mesh_impl->_anim[dst_i].bone_data, src_mesh_impl->_anim[i].bone_data, mesh_impl->_anim[dst_i].num_keyframes * mesh_impl->_anim[dst_i].num_anim_objs * sizeof(k3boneData));
+            }
+            if (src_mesh_impl->_anim[i].bone_flag) {
+                mesh_impl->_anim[dst_i].bone_flag = new uint32_t[mesh_impl->_anim[dst_i].num_anim_objs];
+                memcpy(mesh_impl->_anim[dst_i].bone_flag, src_mesh_impl->_anim[i].bone_flag, mesh_impl->_anim[dst_i].num_anim_objs * sizeof(uint32_t));
+            }
+        }
+    }
+
+    dst_i = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        for(i=0; i<src_mesh_impl->_num_cameras; i++, dst_i++) {
+            mesh_impl->_cameras[dst_i] = src_mesh_impl->_cameras[i];
+        }
+    }
+
+    float* verts = mesh_impl->_geom_data;
+    float* attribs = verts + 3 * mesh_impl->_num_verts;
+    float* skin = (use_skin) ? verts + 11 * mesh_impl->_num_verts : NULL;
+    float* indices = (mesh_impl->_use_ib) ? verts + vert_size * mesh_impl->_num_verts : NULL;
+    const float* src_verts = NULL;
+    const float* src_attribs = NULL;
+    const float* src_skin = NULL;
+    const float* src_indices = NULL;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[m]->getImpl();
+        src_verts = src_mesh_impl->_geom_data;
+        src_attribs = src_verts + 3 * src_mesh_impl->_num_verts;
+        memcpy(verts, src_verts, 3 * src_mesh_impl->_num_verts * sizeof(float));
+        verts += 3 * src_mesh_impl->_num_verts;
+        memcpy(attribs, src_attribs, 8 * src_mesh_impl->_num_verts * sizeof(float));
+        attribs += 8 * src_mesh_impl->_num_verts;
+        if (use_skin) {
+            src_skin = src_verts + 11 * src_mesh_impl->_num_verts;
+            memcpy(skin, src_skin, 8 * src_mesh_impl->_num_verts * sizeof(float));
+            skin += 8 * src_mesh_impl->_num_verts;
+        }
+        if (mesh_impl->_use_ib) {
+            src_indices = src_verts + vert_size * src_mesh_impl->_num_verts;
+            memcpy(indices, src_indices, 3 * src_mesh_impl->_num_tris * sizeof(uint32_t));
+            indices += 3 * src_mesh_impl->_num_tris;
+        }
+    }
+
+    uint32_t num_custom_props = mesh_impl->_num_models * mesh_impl->_num_model_custom_props;
+    mesh_impl->_model_custom_props = NULL;
+    if (num_custom_props) {
+        mesh_impl->_model_custom_props = new k3flint32[num_custom_props];
+        dst_i = 0;
+        for (m = 0; m < desc->num_meshes; m++) {
+            src_mesh_impl = desc->meshes[m]->getImpl();
+            for (i = 0; i < src_mesh_impl->_num_static_models * src_mesh_impl->_num_model_custom_props; i++,dst_i++) {
+                mesh_impl->_model_custom_props[dst_i] = src_mesh_impl->_model_custom_props[i];
+            }
+        }
+        for (m = 0; m < desc->num_meshes; m++) {
+            src_mesh_impl = desc->meshes[m]->getImpl();
+            for (i = src_mesh_impl->_num_static_models * src_mesh_impl->_num_model_custom_props; i < src_mesh_impl->_num_models * src_mesh_impl->_num_model_custom_props; i++, dst_i++) {
+                mesh_impl->_model_custom_props[dst_i] = src_mesh_impl->_model_custom_props[i];
+            }
+        }
+    }
+
+    num_custom_props = mesh_impl->_num_empties * mesh_impl->_num_model_custom_props;
+    mesh_impl->_empty_custom_props = NULL;
+    if (num_custom_props) {
+        mesh_impl->_empty_custom_props = new k3flint32[num_custom_props];
+        dst_i = 0;
+        for (m = 0; m < desc->num_meshes; m++) {
+            src_mesh_impl = desc->meshes[m]->getImpl();
+            for (i = 0; i < src_mesh_impl->_num_empties * src_mesh_impl->_num_model_custom_props; i++, dst_i++) {
+                mesh_impl->_empty_custom_props[dst_i] = src_mesh_impl->_empty_custom_props[i];
+            }
+        }
+    }
+
+    num_custom_props = mesh_impl->_num_anims * mesh_impl->_num_anim_custom_props;
+    mesh_impl->_anim_custom_props = NULL;
+    if (num_custom_props) {
+        mesh_impl->_anim_custom_props = new k3flint32[num_custom_props];
+        dst_i = 0;
+        for (m = 0; m < desc->num_meshes; m++) {
+            src_mesh_impl = desc->meshes[m]->getImpl();
+            for (i = 0; i < src_mesh_impl->_num_anims * src_mesh_impl->_num_anim_custom_props; i++, dst_i++) {
+                mesh_impl->_empty_custom_props[dst_i] = src_mesh_impl->_empty_custom_props[i];
+            }
+        }
+    }
+
+    mesh_impl->_custom_prop_strings = NULL;
+    if (mesh_impl->_num_custom_prop_strings) {
+        mesh_impl->_custom_prop_strings = new char* [mesh_impl->_num_custom_prop_strings];
+        dst_i = 0;
+        for (m = 0; m < desc->num_meshes; m++) {
+            src_mesh_impl = desc->meshes[m]->getImpl();
+            for (i = 0; i < src_mesh_impl->_num_custom_prop_strings; i++, dst_i++) {
+                mesh_impl->_custom_prop_strings[dst_i] = src_mesh_impl->_custom_prop_strings[i];
+            }
+        }
+    }
+
 }
 
 

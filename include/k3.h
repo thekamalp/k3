@@ -2019,6 +2019,11 @@ struct k3meshUploadDesc {
     uint32_t view_index;
 };
 
+struct k3meshConcatDesc {
+    uint32_t num_meshes;
+    k3mesh* meshes;
+};
+
 struct k3AABB {
     float min[3];
     float max[3];
@@ -2117,6 +2122,8 @@ public:
     K3API k3surf getTexture(uint32_t tex);
     K3API uint32_t getMeshStartPrim(uint32_t mesh);
     K3API uint32_t getMeshNumPrims(uint32_t mesh);
+    K3API uint32_t getMeshStartBone(uint32_t mesh);
+    K3API uint32_t getMeshNumBones(uint32_t mesh);
     K3API uint32_t getMeshIndex(uint32_t obj);
     K3API uint32_t getStartPrim(uint32_t obj);
     K3API uint32_t getStartVert(uint32_t obj);
@@ -2829,6 +2836,7 @@ public:
     K3API k3font CreateFont(k3fontDesc* desc);
     K3API k3mesh CreateMesh(k3meshDesc* desc);
     K3API k3mesh CreateMeshAS(k3meshDesc* desc);
+    K3API k3mesh CreateMeshConcat(k3meshConcatDesc* desc);
 };
 
 // ------------------------------------------------------------

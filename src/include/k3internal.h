@@ -265,6 +265,7 @@ struct k3anim {
     uint32_t num_anim_objs;
     k3animObj* anim_objs;
     uint32_t keyframe_offset;
+    uint32_t obj_offset;
 };
 
 class k3meshImpl
@@ -289,6 +290,7 @@ public:
     uint32_t _num_static_lights;
     float* _geom_data;
     uint32_t* _mesh_start;
+    uint32_t* _bone_start;
     k3meshModel* _model;
     k3flint32* _model_custom_props;
     k3flint32* _empty_custom_props;

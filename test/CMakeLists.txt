@@ -6,9 +6,10 @@ add_executable (animtest animtest.cpp ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/anim3d_v
 function(add_hlsl_shader SHADER_TYPE INPUT_FILE OUTPUT_FILE ENTRY)
 	add_custom_command(
 		OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${OUTPUT_FILE}
-		COMMAND dxc -E ${ENTRY} -T \"${SHADER_TYPE}\" -Fo ${OUTPUT_FILE} ../test/${INPUT_FILE}
+		COMMAND dxc -E ${ENTRY} -T \"${SHADER_TYPE}\" "$<IF:$<CONFIG:Debug>,-Od;-Zi,-O3>" -Fo ${OUTPUT_FILE} ../test/${INPUT_FILE}
 		MAIN_DEPENDENCY ${INPUT_FILE}
 		WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+		COMMAND_EXPAND_LISTS
 	)
 endfunction()
 
