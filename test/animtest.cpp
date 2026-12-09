@@ -18,7 +18,9 @@ struct obj_prop_t {
     // anim_coord[1] is the coordinate for the second frame
     // anim_coord[2] is the interpolation between the two
     float anim_coord[3];
-    uint32_t dummy2;
+    uint32_t bone_start;
+    uint32_t num_bones;
+    uint32_t dummy[3];
 };
 
 struct terrain_vert_t {
@@ -126,17 +128,30 @@ void App::Setup()
     _chdir("..\\test\\assets");
     const char* custom_prop_names[] = { "Solid" };
     const char* custom_anim_prop_names[] = { "interesting_number", "interesting_string" };
+    k3mesh meshes[2];
     k3meshDesc mdesc = {};
     mdesc.view_index = view_index;
     mdesc.cmd_buf = cmd_buf;
-    mdesc.up_buf = gfx->CreateUploadBuffer();
+    mdesc.up_buf = NULL;// gfx->CreateUploadBuffer();
     mdesc.name = "african-elephant-exp3a.glb";
     mdesc.num_custom_model_props = 1;
     mdesc.custom_model_prop_name = custom_prop_names;
     mdesc.num_custom_anim_props = 2;
     mdesc.custom_anim_prop_name = custom_anim_prop_names;
-    scene = gfx->CreateMeshAS(&mdesc);
-    view_index = mdesc.view_index;
+    meshes[0] = gfx->CreateMeshAS(&mdesc);
+    mdesc.name = "african-elephant-exp2.fbx";
+    meshes[1] = gfx->CreateMeshAS(&mdesc);
+    k3meshConcatDesc mconcatDesc = { 0 };
+    mconcatDesc.meshes = meshes;
+    mconcatDesc.num_meshes = 2;
+    scene = gfx->CreateMeshConcat(&mconcatDesc);
+    k3meshUploadDesc mupDesc = { 0 };
+    mupDesc.cmd_buf = cmd_buf;
+    mupDesc.gfx = gfx;
+    mupDesc.up_buf = gfx->CreateUploadBuffer();
+    mupDesc.view_index = mdesc.view_index;
+    scene->uploadBuffers(&mupDesc);
+    view_index = mupDesc.view_index;
 
     k3uploadImage terrain_diffuse_upload = gfx->CreateUploadImage();
     k3uploadImage terrain_normal_upload = gfx->CreateUploadImage();
@@ -431,6 +446,12 @@ void App::Setup()
     anim = 0;
     anim_transition = -1.0f;
 
+    float* world_mat;
+    for (i = 0; i < scene->getNumObjects(); i++) {
+        world_mat = scene->getTransform(i);
+        world_mat[3] = -2.0f * i;
+    }
+
     k3AABB scene_aabb;
     scene->getAABB(&scene_aabb, 0, NULL);
     printf("Scene AABB: (%.4f, %.4f, %.4f) - (%.4f, %.4f, %.4f)\n",
@@ -533,15 +554,24 @@ void App::UpdateResources(uint32_t v)
     uint32_t t = timer->GetTime();
 #ifndef GPU_ANIMATION
     if (num_anims) {
-        scene->setAnimation(anim, t, k3meshObj::ANIM_FLAG_MORPHED);
+        uint32_t i;
+        uint32_t anim_start = 0;
+        uint32_t num_objects = scene->getNumObjects();
+        for (i = 0; i < num_objects; i++) {
+            anim_start = scene->getStartAnim(i);
+            scene->setAnimation(anim_start + anim, t, k3meshObj::ANIM_FLAG_MORPHED);
+        }
     }
 #endif
 
     uint32_t i;
     uint32_t num_objects = scene->getNumObjects();
     obj_prop_t* obj_data = (obj_prop_t*)cb_obj_upload[v]->MapForWrite(num_objects * sizeof(obj_prop_t));
-    uint32_t bone_start = 0;
+    uint32_t anim_start = 0;
+    uint32_t bone_mat_start = 0;
+    uint32_t bone_tex_index = 0;
     for (i = 0; i < num_objects; i++) {
+        anim_start = scene->getStartAnim(i);
         memcpy(obj_data[i].world, scene->getTransform(i), 16 * sizeof(float));
         memcpy(obj_data[i].iworld, scene->getTransform(i), 16 * sizeof(float));
         k3m4_Inverse(obj_data[i].iworld);
@@ -549,8 +579,10 @@ void App::UpdateResources(uint32_t v)
         obj_data[i].diffuse_map_index = scene->getDiffuseMapIndex(i);
         obj_data[i].normal_map_index = scene->getNormalMapIndex(i);
         obj_data[i].prim_start = scene->getStartPrim(i);
-        obj_data[i].bone_mat_start = bone_start;
-        obj_data[i].bone_tex_index = i;
+        obj_data[i].bone_mat_start = bone_mat_start;
+        obj_data[i].bone_start = scene->getAnimObjOffset(anim_start + anim);
+        obj_data[i].num_bones = scene->getAnimNumObjs(anim_start + anim);
+        obj_data[i].bone_tex_index = bone_tex_index;
         if (anim_transition >= 0.0f) {
             anim_transition += ((float)delta_t) / ANIM_TRANSITION_TIME_MSEC;
             if (anim_transition >= 1.0f) {
@@ -558,11 +590,12 @@ void App::UpdateResources(uint32_t v)
                 // Stop animation transition
                 anim_transition = -1.0f;
             }
-            obj_data[i].anim_coord[1] = scene->getAnimCoordinate(!anim, t);
+            obj_data[i].anim_coord[1] = scene->getAnimCoordinate(anim_start + !anim, t);
         }
-        obj_data[i].anim_coord[0] = scene->getAnimCoordinate(anim, t);
+        obj_data[i].anim_coord[0] = scene->getAnimCoordinate(anim_start + anim, t);
         obj_data[i].anim_coord[2] = anim_transition;
-        bone_start += scene->getNumBones();
+        bone_mat_start += obj_data[i].num_bones;
+        // bone_tex_index should increment on each new mesh, with a unique bone texture
     }
     cb_obj_upload[v]->Unmap();
 
@@ -671,7 +704,7 @@ void App::Display()
         cmd_buf->SetComputeConstantBuffer(2, cb_obj[v]);
         cmd_buf->SetComputeConstantBuffer(4, scene->getLightBuffer());
         cmd_buf->SetComputeConstantBuffer(5, cb_bone);
-        cmd_buf->ComputeDispatch(1, 1, 1);
+        cmd_buf->ComputeDispatch(1, scene->getNumObjects(), 1);
     }
 #endif
 

@@ -1332,6 +1332,24 @@ K3API uint32_t k3meshObj::getNumPrims(uint32_t obj)
     }
 }
 
+K3API uint32_t k3meshObj::getStartAnim(uint32_t obj)
+{
+    if (obj < _data->_num_models) {
+        return _data->_model[obj].anim_start;
+    } else {
+        return 0;
+    }
+}
+
+K3API uint32_t k3meshObj::getNumAnims(uint32_t obj)
+{
+    if (obj < _data->_num_models) {
+        return _data->_model[obj].num_anims;
+    } else {
+        return 0;
+    }
+}
+
 K3API float* k3meshObj::getTransform(uint32_t obj)
 {
     if (obj < _data->_num_models) {
@@ -1835,6 +1853,20 @@ K3API uint32_t k3meshObj::findAnim(const char* name)
     return ~0x0;
 }
 
+K3API uint32_t k3meshObj::findObjAnim(uint32_t obj, const char* name)
+{
+    if (obj >= _data->_num_models) {
+        return ~0x0;
+    }
+    uint32_t start_anim = _data->_model[obj].anim_start;
+    uint32_t end_anim = start_anim + _data->_model[obj].num_anims;
+    uint32_t i;
+    for (i = start_anim; i < end_anim; i++) {
+        if (!strncmp(name, _data->_anim[i].name, K3_FBX_MAX_NAME_LENGTH)) return i;
+    }
+    return ~0x0;
+}
+
 K3API const char* k3meshObj::getModelName(uint32_t i)
 {
     if (i < _data->_num_models) {
@@ -1887,6 +1919,15 @@ K3API const char* k3meshObj::getAnimName(uint32_t a)
     }
     k3error::Handler("Invalid animation value", "k3meshObj::getAnimName");
     return NULL;
+}
+
+K3API uint32_t k3meshObj::getAnimObjOffset(uint32_t a)
+{
+    if (a < _data->_num_anims) {
+        return _data->_anim[a].obj_offset;
+    }
+    k3error::Handler("Invalid animation value", "k3meshObj::getAnimObjOffset");
+    return 0;
 }
 
 K3API uint32_t k3meshObj::getAnimNumObjs(uint32_t a)
@@ -2653,7 +2694,8 @@ K3API void k3meshObj::genBoneTexture(k3gfx gfx, k3cmdBuf cmd_buf, k3viewDesc* vd
             uint32_t tex_row = j + _data->_anim[a].keyframe_offset + 1;
             uint32_t src_row_start = j * _data->_anim[a].num_anim_objs;
             for (i = 0; i < _data->_anim[a].num_anim_objs; i++) {
-                float parent = (_data->_bones[i].parent >= _data->_anim[a].num_anim_objs) ? 1024 : _data->_bones[i].parent;
+                uint32_t parent = _data->_bones[_data->_anim[a].obj_offset + i].parent - _data->_anim[a].obj_offset;
+                parent = (parent >= _data->_anim[a].num_anim_objs) ? 1024 : parent;
                 uint32_t tex_slice = (_data->_anim[a].obj_offset + i) / MAX_BONES_PER_SLICE;
                 uint32_t tex_col = (_data->_anim[a].obj_offset + i) % MAX_BONES_PER_SLICE;
                 cur_bone = up_bone + tex_slice * bone_tex_slice_pitch + tex_row * bone_tex_pitch + tex_col * 12;
@@ -5338,6 +5380,11 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
         mesh_impl->_anim_custom_props = new k3flint32[mesh_impl->_num_anims * mesh_impl->_num_anim_custom_props];
     }
 
+    for (i = 0; i < mesh_impl->_num_models; i++) {
+        mesh_impl->_model[i].anim_start = 0;
+        mesh_impl->_model[i].num_anims = mesh_impl->_num_anims;
+    }
+
     if (use_skin) {
         mesh_impl->_bones = new k3bone[mesh_impl->_num_bones];
         sorted_obj_id = new uint32_t[mesh_impl->_num_bones];
@@ -6858,6 +6905,11 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
     mesh_impl->_num_lights = 0;  // initialize to 0
     k3traverseAssimpNode(scene, scene->mRootNode, ~0, mat2tex, ~0, mesh_impl);
 
+    for (i = 0; i < mesh_impl->_num_models; i++) {
+        mesh_impl->_model[i].anim_start = 0;
+        mesh_impl->_model[i].num_anims = mesh_impl->_num_anims;
+    }
+
     // normalize skin weights
     if (use_skin) {
         float* skin_f = mesh_impl->_geom_data + 11 * mesh_impl->_num_verts + 4;
@@ -7149,60 +7201,113 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
         num_bones_so_far += src_mesh_impl->_num_bones;
     }
 
-    dst_i = 0;
+    // Sort the list of meshes when adding in textures so that the lowest srv index is first on the list
+    // This way the first texture will always be the base of all bound textures
+    uint32_t cur_mesh_index;
+    uint32_t cur_texture_index;
+    uint32_t swap_space;
+    uint32_t* mesh_indices = new uint32_t[desc->num_meshes];
+    uint32_t* texture_indices = new uint32_t[desc->num_meshes];
+    for (m = 0; m < desc->num_meshes; m++) {
+        mesh_indices[m] = ~0x0;
+        texture_indices[m] = ~0x0;
+    }
     for (m = 0; m < desc->num_meshes; m++) {
         src_mesh_impl = desc->meshes[m]->getImpl();
+        cur_mesh_index = m;
+        cur_texture_index = src_mesh_impl->_textures[0]->GetSRVViewIndex();
+        for (i = 0; i <= m; i++) {
+            if (cur_texture_index < texture_indices[i]) {
+                swap_space = cur_mesh_index;
+                cur_mesh_index = mesh_indices[i];
+                mesh_indices[i] = swap_space;
+                swap_space = cur_texture_index;
+                cur_texture_index = texture_indices[i];
+                texture_indices[i] = swap_space;
+            }
+        }
+    }
+
+    dst_i = 0;
+    for (m = 0; m < desc->num_meshes; m++) {
+        src_mesh_impl = desc->meshes[mesh_indices[m]]->getImpl();
         for (i = 0; i < src_mesh_impl->_num_textures; i++, dst_i++) {
             mesh_impl->_textures[dst_i] = src_mesh_impl->_textures[i];
         }
     }
 
+    // Keep the min texture index.
+    // the base of each mesh gets subtracted by the overall min, annd this delta
+    // is added to each texture index
+    uint32_t min_texture_index = texture_indices[0];
+    delete[] mesh_indices;
+    delete[] texture_indices;
+
     // For models and lights, first do static ones, then dynamic
     dst_i = 0;
     uint32_t num_models_so_far = 0;
     uint32_t num_meshes_so_far = 0;
-    uint32_t num_textures_so_far = 0;
+    uint32_t tex_index_delta = 0;
     uint32_t num_prims_so_far = 0;
+    uint32_t num_anims_so_far = 0;
     num_verts_so_far = 0;
     for (m = 0; m < desc->num_meshes; m++) {
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = 0; i < src_mesh_impl->_num_static_models; i++, dst_i++) {
             mesh_impl->_model[dst_i] = src_mesh_impl->_model[i];
+            cur_texture_index = src_mesh_impl->_textures[0]->GetSRVViewIndex();
+            tex_index_delta = cur_texture_index - min_texture_index;
             mesh_impl->_model[dst_i].mesh_index += num_meshes_so_far;
-            mesh_impl->_model[dst_i].diffuse_map_index += num_textures_so_far;
-            mesh_impl->_model[dst_i].normal_map_index += num_textures_so_far;
-            mesh_impl->_model[dst_i].parent += num_models_so_far;
+            if (mesh_impl->_model[dst_i].diffuse_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].diffuse_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].normal_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].normal_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].parent < src_mesh_impl->_num_models) {
+                mesh_impl->_model[dst_i].parent += num_models_so_far;
+            }
             mesh_impl->_model[dst_i].prim_start += num_prims_so_far;
             mesh_impl->_model[dst_i].vert_start += num_verts_so_far;
+            mesh_impl->_model[dst_i].anim_start += num_anims_so_far;
         }
         num_models_so_far += src_mesh_impl->_num_models;
         num_meshes_so_far += src_mesh_impl->_num_meshes;
-        num_textures_so_far += src_mesh_impl->_num_textures;
         num_prims_so_far += src_mesh_impl->_num_tris;
         num_verts_so_far += src_mesh_impl->_num_verts;
+        num_anims_so_far += src_mesh_impl->_num_anims;
     }
 
     num_models_so_far = 0;
     num_meshes_so_far = 0;
-    num_textures_so_far = 0;
     num_prims_so_far = 0;
     num_verts_so_far = 0;
+    num_anims_so_far = 0;
     for (m = 0; m < desc->num_meshes; m++) {
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = src_mesh_impl->_num_static_models; i < src_mesh_impl->_num_models; i++, dst_i++) {
             mesh_impl->_model[dst_i] = src_mesh_impl->_model[i];
+            cur_texture_index = src_mesh_impl->_textures[0]->GetSRVViewIndex();
+            tex_index_delta = cur_texture_index - min_texture_index;
             mesh_impl->_model[dst_i].mesh_index += num_meshes_so_far;
-            mesh_impl->_model[dst_i].diffuse_map_index += num_textures_so_far;
-            mesh_impl->_model[dst_i].normal_map_index += num_textures_so_far;
-            mesh_impl->_model[dst_i].parent += num_models_so_far;
+            if (mesh_impl->_model[dst_i].diffuse_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].diffuse_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].normal_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].normal_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].parent < src_mesh_impl->_num_models) {
+                mesh_impl->_model[dst_i].parent += num_models_so_far;
+            }
             mesh_impl->_model[dst_i].prim_start += num_prims_so_far;
             mesh_impl->_model[dst_i].vert_start += num_verts_so_far;
+            mesh_impl->_model[dst_i].anim_start += num_anims_so_far;
         }
         num_models_so_far += src_mesh_impl->_num_models;
         num_meshes_so_far += src_mesh_impl->_num_meshes;
-        num_textures_so_far += src_mesh_impl->_num_textures;
         num_prims_so_far += src_mesh_impl->_num_tris;
         num_verts_so_far += src_mesh_impl->_num_verts;
+        num_anims_so_far += src_mesh_impl->_num_anims;
     }
 
     dst_i = 0;
@@ -7211,7 +7316,9 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = 0; i < src_mesh_impl->_num_static_lights; i++, dst_i++) {
             mesh_impl->_lights[dst_i] = src_mesh_impl->_lights[i];
-            mesh_impl->_lights[dst_i].parent += num_models_so_far;
+            if (mesh_impl->_lights[dst_i].parent < src_mesh_impl->_num_models) {
+                mesh_impl->_lights[dst_i].parent += num_models_so_far;
+            }
         }
         num_models_so_far += src_mesh_impl->_num_models;
     }
@@ -7221,7 +7328,9 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = src_mesh_impl->_num_static_lights; i < src_mesh_impl->_num_lights; i++, dst_i++) {
             mesh_impl->_lights[dst_i] = src_mesh_impl->_lights[i];
-            mesh_impl->_lights[dst_i].parent += num_models_so_far;
+            if (mesh_impl->_lights[dst_i].parent < src_mesh_impl->_num_models) {
+                mesh_impl->_lights[dst_i].parent += num_models_so_far;
+            }
         }
         num_models_so_far += src_mesh_impl->_num_models;
     }
@@ -7232,16 +7341,20 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = 0; i < src_mesh_impl->_num_bones; i++, dst_i++) {
             mesh_impl->_bones[dst_i] = src_mesh_impl->_bones[i];
-            mesh_impl->_bones[dst_i].parent += num_bones_so_far;
+            if (mesh_impl->_bones[dst_i].parent < src_mesh_impl->_num_bones) {
+                mesh_impl->_bones[dst_i].parent += num_bones_so_far;
+            }
         }
         num_bones_so_far += src_mesh_impl->_num_bones;
     }
 
     dst_i = 0;
+    num_bones_so_far = 0;
     for (m = 0; m < desc->num_meshes; m++) {
         src_mesh_impl = desc->meshes[m]->getImpl();
         for (i = 0; i < src_mesh_impl->_num_anims; i++, dst_i++) {
             mesh_impl->_anim[dst_i] = src_mesh_impl->_anim[i];
+            mesh_impl->_anim[dst_i].obj_offset += num_bones_so_far;
             if (src_mesh_impl->_anim[i].anim_objs) {
                 mesh_impl->_anim[dst_i].anim_objs = new k3animObj[mesh_impl->_anim[dst_i].num_anim_objs];
                 memcpy(mesh_impl->_anim[dst_i].anim_objs, src_mesh_impl->_anim[i].anim_objs, mesh_impl->_anim[dst_i].num_anim_objs * sizeof(k3animObj));
@@ -7255,6 +7368,7 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
                 memcpy(mesh_impl->_anim[dst_i].bone_flag, src_mesh_impl->_anim[i].bone_flag, mesh_impl->_anim[dst_i].num_anim_objs * sizeof(uint32_t));
             }
         }
+        num_bones_so_far += src_mesh_impl->_num_bones;
     }
 
     dst_i = 0;
@@ -7350,6 +7464,7 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
         }
     }
 
+    return mesh;
 }
 
 

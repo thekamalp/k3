@@ -2128,6 +2128,8 @@ public:
     K3API uint32_t getStartPrim(uint32_t obj);
     K3API uint32_t getStartVert(uint32_t obj);
     K3API uint32_t getNumPrims(uint32_t obj);
+    K3API uint32_t getStartAnim(uint32_t obj);
+    K3API uint32_t getNumAnims(uint32_t obj);
     K3API float* getTransform(uint32_t obj);
     K3API float* getDiffuseColor(uint32_t obj);
     K3API float getEmissiveFactor(uint32_t obj);
@@ -2176,6 +2178,7 @@ public:
     K3API uint32_t findCamera(const char* name);
     K3API uint32_t findBone(const char* name);
     K3API uint32_t findAnim(const char* name);
+    K3API uint32_t findObjAnim(uint32_t obj, const char* name);
     K3API const char* getModelName(uint32_t i);
     K3API const char* getEmptyName(uint32_t i);
     K3API const char* getLightName(uint32_t i);
@@ -2183,6 +2186,7 @@ public:
     K3API const char* getBoneName(uint32_t i);
     K3API const char* getAnimName(uint32_t a);
     K3API uint32_t getAnimLength(uint32_t a);
+    K3API uint32_t getAnimObjOffset(uint32_t a);
     K3API uint32_t getAnimNumObjs(uint32_t a);
     K3API uint32_t getAnimObj(uint32_t a, uint32_t i);
     K3API void getBonePosition(uint32_t bone_id, float* position);
