@@ -134,6 +134,10 @@ const k3resourceImpl* k3resourceObj::getImpl() const
 K3API void k3resourceObj::getDesc(k3resourceDesc* desc)
 {
     if (desc) {
+        if (_data->_dx12_resource == NULL) {
+            k3error::Handler("Invalid resource", "k3resourceObj::getDesc");
+            return;
+        }
         D3D12_RESOURCE_DESC dx12_desc = _data->_dx12_resource->GetDesc();
         desc->width = dx12_desc.Width;
         desc->height = dx12_desc.Height;
@@ -144,6 +148,14 @@ K3API void k3resourceObj::getDesc(k3resourceDesc* desc)
     }
 }
 
+K3API uint64_t k3resourceObj::getAddr() const
+{
+    if (_data->_dx12_resource == NULL) {
+        k3error::Handler("Invalid resource", "k3resourceObj::getAddr");
+        return 0;
+    }
+    return _data->_dx12_resource->GetGPUVirtualAddress();
+}
 
 // ------------------------------------------------------------
 // surf
@@ -1180,6 +1192,20 @@ K3API void k3cmdBufObj::Draw(uint32_t vertex_count, uint32_t vertex_start, uint3
     }
 }
 
+K3API void k3cmdBufObj::ExecIndirect(k3indirectArgSig arg_sig, uint32_t max_cmds, k3buffer arg_buf, uint64_t arg_buf_offset, k3buffer count_buf, uint64_t count_buf_offset)
+{
+    k3indirectArgSigImpl* arg_sig_impl = arg_sig->getImpl();
+    ID3D12Resource* dx12_arg_buf = NULL;
+    ID3D12Resource* dx12_count_buf = NULL;
+    if (arg_buf != NULL) {
+        dx12_arg_buf = arg_buf->GetResource()->getImpl()->_dx12_resource;
+    }
+    if (count_buf != NULL) {
+        dx12_count_buf = count_buf->GetResource()->getImpl()->_dx12_resource;
+    }
+    _data->_cmd_list->ExecuteIndirect(arg_sig_impl->_dx12_cmd_sig, max_cmds, dx12_arg_buf, arg_buf_offset, dx12_count_buf, count_buf_offset);
+}
+
 // ------------------------------------------------------------
 // shader bindings
 k3shaderBindingImpl::k3shaderBindingImpl()
@@ -1428,6 +1454,44 @@ k3computeStateImpl* k3computeStateObj::getImpl()
 }
 
 const k3computeStateImpl* k3computeStateObj::getImpl() const
+{
+    return _data;
+}
+
+// ------------------------------------------------------------
+// k3indirectArgSig
+k3indirectArgSigImpl::k3indirectArgSigImpl()
+{
+    _dx12_cmd_sig = NULL;
+}
+
+k3indirectArgSigImpl::~k3indirectArgSigImpl()
+{
+    if (_dx12_cmd_sig) {
+        _dx12_cmd_sig->Release();
+        _dx12_cmd_sig = NULL;
+    }
+}
+
+k3indirectArgSigObj::k3indirectArgSigObj()
+{
+    _data = new k3indirectArgSigImpl;
+}
+
+k3indirectArgSigObj::~k3indirectArgSigObj()
+{
+    if (_data) {
+        delete _data;
+        _data = NULL;
+    }
+}
+
+k3indirectArgSigImpl* k3indirectArgSigObj::getImpl()
+{
+    return _data;
+}
+
+const k3indirectArgSigImpl* k3indirectArgSigObj::getImpl() const
 {
     return _data;
 }
@@ -1939,6 +2003,7 @@ D3D12_RESOURCE_STATES k3gfxImpl::ConvertToDx12ResourceState(k3resourceState stat
     case k3resourceState::RESOLVE_DEST: dx12_state = D3D12_RESOURCE_STATE_RESOLVE_DEST; break;
     case k3resourceState::RESOLVE_SOURCE: dx12_state = D3D12_RESOURCE_STATE_RESOLVE_SOURCE; break;
     case k3resourceState::RT_ACCEL_STRUCT: dx12_state = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE; break;
+    case k3resourceState::INDIRECT_ARG: dx12_state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT; break;
     default:
         k3error::Handler("Unknown resource state", "k3gfxImpl::ConvertToDx12ResourceState");
         break;
@@ -2275,6 +2340,26 @@ D3D12_HIT_GROUP_TYPE k3gfxImpl::ConvertToDx12HitGroupType(k3rtHitGroupType hit_g
     case k3rtHitGroupType::PROCEDURAL: dx12_hit_group_type = D3D12_HIT_GROUP_TYPE_PROCEDURAL_PRIMITIVE; break;
     }
     return dx12_hit_group_type;
+}
+
+D3D12_INDIRECT_ARGUMENT_TYPE k3gfxImpl::ConvertToDx12IndirectArgType(k3indirectArgType arg_type)
+{
+    D3D12_INDIRECT_ARGUMENT_TYPE dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    switch (arg_type) {
+    case k3indirectArgType::DRAW: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW; break;
+    case k3indirectArgType::DRAW_INDEXED: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED; break;
+    case k3indirectArgType::DISPATCH: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH; break;
+    case k3indirectArgType::VERTEX_BUFFER: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW; break;
+    case k3indirectArgType::INDEX_BUFFER: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW; break;
+    case k3indirectArgType::CONSTANT: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT; break;
+    case k3indirectArgType::CONSTANT_BUFFER: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW; break;
+    case k3indirectArgType::SHADER_RESOURCE: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW; break;
+    case k3indirectArgType::UNORDERED_VIEW: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW; break;
+    case k3indirectArgType::DISPATCH_RAYS: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS; break;
+    case k3indirectArgType::DISPATCH_MESH: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH; break;
+    case k3indirectArgType::INC_CONSTANT: dx12_arg_type = D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT; break;
+    }
+    return dx12_arg_type;
 }
 
 
@@ -2650,6 +2735,11 @@ void k3gfxObj::WinCreated(k3win w)
 {
     k3win32WinImpl* win_impl = (k3win32WinImpl*)w->getImpl();
     k3gfxImpl::_factory->MakeWindowAssociation(win_impl->_hwnd, DXGI_MWA_NO_ALT_ENTER);
+}
+
+K3API uint32_t k3gfxObj::NativeFormat(k3fmt fmt)
+{
+    return k3win32Dx12WinImpl::ConvertToDXGIFormat(fmt, k3DxgiSurfaceType::COLOR);
 }
 
 void k3gfxObj::GetFontShaders(k3shader& vs, k3shader& ps)
@@ -3433,6 +3523,61 @@ K3API k3computeState k3gfxObj::CreateComputeState(const k3computeStateDesc* desc
     }
     state_impl->_binding = desc->shader_binding;
     return state;
+}
+
+K3API k3indirectArgSig k3gfxObj::CreateIndirectArgSig(const k3indirectArgSigDesc* desc)
+{
+    if (desc == NULL) return NULL;
+    D3D12_COMMAND_SIGNATURE_DESC dx12_cmd_sig_desc;
+    dx12_cmd_sig_desc.ByteStride = desc->command_stride;
+    dx12_cmd_sig_desc.NumArgumentDescs = desc->num_draw_args;
+    D3D12_INDIRECT_ARGUMENT_DESC* dx12_arg_desc = new D3D12_INDIRECT_ARGUMENT_DESC[desc->num_draw_args];
+    dx12_cmd_sig_desc.NodeMask = 0;
+    uint32_t i;
+    for (i = 0; i < desc->num_draw_args; i++) {
+        dx12_arg_desc[i].Type = k3gfxImpl::ConvertToDx12IndirectArgType(desc->draw_args[i].arg_type);
+        switch (desc->draw_args[i].arg_type) {
+        case k3indirectArgType::VERTEX_BUFFER:
+            dx12_arg_desc[i].VertexBuffer.Slot = desc->draw_args[i].vertex_buffer.slot;
+            break;
+        case k3indirectArgType::CONSTANT:
+            dx12_arg_desc[i].Constant.RootParameterIndex = desc->draw_args[i].constant.index;
+            dx12_arg_desc[i].Constant.DestOffsetIn32BitValues = desc->draw_args[i].constant.offset;
+            dx12_arg_desc[i].Constant.Num32BitValuesToSet = desc->draw_args[i].constant.num_values;
+            break;
+        case k3indirectArgType::CONSTANT_BUFFER:
+            dx12_arg_desc[i].ConstantBufferView.RootParameterIndex = desc->draw_args[i].constant_buffer.index;
+            break;
+        case k3indirectArgType::SHADER_RESOURCE:
+            dx12_arg_desc[i].ShaderResourceView.RootParameterIndex = desc->draw_args[i].shadrer_resource.index;
+            break;
+        case k3indirectArgType::UNORDERED_VIEW:
+            dx12_arg_desc[i].UnorderedAccessView.RootParameterIndex = desc->draw_args[i].unordered_view.index;
+            break;
+        case k3indirectArgType::INC_CONSTANT:
+            dx12_arg_desc[i].IncrementingConstant.RootParameterIndex = desc->draw_args[i].inc_constant.index;
+            dx12_arg_desc[i].IncrementingConstant.DestOffsetIn32BitValues = desc->draw_args[i].inc_constant.offset;
+            break;
+        }
+    }
+    dx12_cmd_sig_desc.pArgumentDescs = dx12_arg_desc;
+
+    k3indirectArgSig arg_sig = new k3indirectArgSigObj;
+    k3indirectArgSigImpl* arg_sig_impl = arg_sig->getImpl();
+    ID3D12RootSignature* root_sig = NULL;
+    if (desc->binding != NULL) {
+        const k3shaderBindingImpl* shader_binding_impl = desc->binding->getImpl();
+        if (shader_binding_impl != NULL) {
+            root_sig = shader_binding_impl->_binding;
+        }
+    }
+    HRESULT hr = _data->_dev->CreateCommandSignature(&dx12_cmd_sig_desc, root_sig, IID_PPV_ARGS(&(arg_sig_impl->_dx12_cmd_sig)));
+    delete[] dx12_arg_desc;
+    if (hr != S_OK) {
+        k3error::Handler("Could not create indirect argument signature", "k3gfxObj::CreateIndirectArgSig");
+        return NULL;
+    }
+    return arg_sig;
 }
 
 K3API k3memPool k3gfxObj::CreateMemPool(uint64_t size, k3memType mem_type, uint32_t flag)

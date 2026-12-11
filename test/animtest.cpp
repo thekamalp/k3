@@ -4,6 +4,8 @@
 #include <k3.h>
 
 #define GPU_ANIMATION
+#define EXEC_INDIRECT
+//#define GPU_INDIRECT_GEN
 
 struct obj_prop_t {
     float world[16];
@@ -21,6 +23,11 @@ struct obj_prop_t {
     uint32_t bone_start;
     uint32_t num_bones;
     uint32_t dummy[3];
+};
+
+struct indirect_arg_t {
+    uint32_t obj_id;
+    k3indirectIndexedDrawArg draw;
 };
 
 struct terrain_vert_t {
@@ -64,6 +71,18 @@ private:
 #else
     k3uploadBuffer cb_bone_upload[NUM_VERSIONS];
     k3buffer cb_bone[NUM_VERSIONS];
+#endif
+
+#ifdef EXEC_INDIRECT
+    k3indirectArgSig indirect_arg_sig;
+#ifdef GPU_INDIRECT_GEN
+    k3buffer cb_indirect_args;
+    k3buffer cb_draw_count;
+#else
+    k3uploadBuffer cb_indirect_args_upload[NUM_VERSIONS];
+    k3buffer cb_indirect_args[NUM_VERSIONS];
+    uint32_t draw_count;
+#endif
 #endif
 
     k3timer timer;
@@ -346,6 +365,49 @@ void App::Setup()
     state_desc.msaa_samples = 1;
     raster_state = gfx->CreateGfxState(&state_desc);
 
+#ifdef EXEC_INDIRECT
+    k3indirectArgDesc indirect_arg_desc[2];
+    indirect_arg_desc[0].arg_type = k3indirectArgType::CONSTANT;
+    indirect_arg_desc[0].constant.index = 3;
+    indirect_arg_desc[0].constant.offset = 0;
+    indirect_arg_desc[0].constant.num_values = 1;
+    indirect_arg_desc[1].arg_type = k3indirectArgType::DRAW_INDEXED;
+
+    k3indirectArgSigDesc indirect_arg_sig_desc = { 0 };
+    indirect_arg_sig_desc.binding = raster_binding;
+    indirect_arg_sig_desc.command_stride = sizeof(indirect_arg_t);
+    indirect_arg_sig_desc.num_draw_args = 2;
+    indirect_arg_sig_desc.draw_args = indirect_arg_desc;
+    indirect_arg_sig = gfx->CreateIndirectArgSig(&indirect_arg_sig_desc);
+
+#ifdef GPU_INDIRECT_GEN
+    bdesc.view_index = view_index++;
+    bdesc.size = scene->getNumObjects() * sizeof(indirect_arg_t);
+    bdesc.shader_resource = true;
+    bdesc.shader_writable = true;
+    bdesc.stride = sizeof(indirect_arg_t);
+    cb_indirect_args = gfx->CreateBuffer(&bdesc);
+    bdesc.view_index = view_index++;
+    bdesc.size = sizeof(uint32_t);
+    bdesc.shader_resource = true;
+    bdesc.shader_writable = true;
+    bdesc.stride = sizeof(uint32_t);
+    cb_draw_count = gfx->CreateBuffer(&bdesc);
+#else
+    for (i = 0; i < NUM_VERSIONS; i++) {
+        cb_indirect_args_upload[i] = gfx->CreateUploadBuffer();
+        cb_indirect_args_upload[i]->MapForWrite(scene->getNumObjects() * sizeof(indirect_arg_t));
+        cb_indirect_args_upload[i]->Unmap();
+        bdesc.view_index = view_index++;
+        bdesc.size = scene->getNumObjects() * sizeof(indirect_arg_t);
+        bdesc.shader_resource = true;
+        bdesc.shader_writable = true;
+        bdesc.stride = sizeof(indirect_arg_t);
+        cb_indirect_args[i] = gfx->CreateBuffer(&bdesc);
+    }
+#endif
+#endif
+
     vs = gfx->CreateShaderFromCompiledFile("terrain_vs.cso");
     ps = gfx->CreateShaderFromCompiledFile("terrain_ps.cso");
     bind_params[1].view_set_desc.num_views = 3;
@@ -375,6 +437,7 @@ void App::Setup()
     state_desc.input_elements = elem;
     state_desc.vertex_shader = vs;
     state_desc.pixel_shader = ps;
+    state_desc.shader_binding = raster_binding;
     terrain_state = gfx->CreateGfxState(&state_desc);
 
     k3computeStateDesc cs_state_desc = { 0 };
@@ -599,6 +662,25 @@ void App::UpdateResources(uint32_t v)
     }
     cb_obj_upload[v]->Unmap();
 
+#ifdef EXEC_INDIRECT
+#ifndef GPU_INDIRECT_GEN
+    draw_count = 0;
+    indirect_arg_t* args = (indirect_arg_t*)cb_indirect_args_upload[v]->MapForWrite(scene->getNumObjects() * sizeof(indirect_arg_t));
+    for (i = 0; i < scene->getNumObjects(); i++) {
+        if (scene->getVisibility(i) > 0.5f) {
+            args[draw_count].obj_id = i;
+            args[draw_count].draw.num_indices_per_inst = 3 * scene->getNumPrims(i);
+            args[draw_count].draw.num_inst = 1;
+            args[draw_count].draw.start_index = 3 * scene->getStartPrim(i);
+            args[draw_count].draw.start_inst = 0;
+            args[draw_count].draw.start_vert = scene->getStartVert(i);
+            draw_count++;
+        }
+    }
+    cb_indirect_args_upload[v]->Unmap();
+#endif
+#endif
+
 #ifndef GPU_ANIMATION
     uint32_t num_bones = scene->getNumBones();
     if (num_bones) {
@@ -624,6 +706,15 @@ void App::UpdateResources(uint32_t v)
         cmd_buf->UploadBuffer(cb_bone_upload[v], buffer_resource);
         cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_RESOURCE);
     }
+#endif
+
+#ifdef EXEC_INDIRECT
+#ifndef GPU_INDIRECT_GEN
+    buffer_resource = cb_indirect_args[v]->GetResource();
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
+    cmd_buf->UploadBuffer(cb_indirect_args_upload[v], buffer_resource);
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::INDIRECT_ARG);
+#endif
 #endif
 }
 
@@ -732,6 +823,12 @@ void App::Display()
     cmd_buf->SetDrawPrim(k3drawPrimType::TRIANGLELIST);
     cmd_buf->SetViewToSurface(back_buffer_resource);
     cmd_buf->SetRenderTargets(&rt);
+#ifdef EXEC_INDIRECT
+#ifdef GPU_INDIRECT_GEN
+#else
+    cmd_buf->ExecIndirect(indirect_arg_sig, draw_count, cb_indirect_args[v], 0, NULL, 0);
+#endif
+#else
     uint32_t i;
     for (i = 0; i < scene->getNumObjects(); i++) {
         if (scene->getVisibility(i) > 0.5f) {
@@ -743,6 +840,7 @@ void App::Display()
             }
         }
     }
+#endif
 
     cmd_buf->SetGfxState(terrain_state);
     cmd_buf->SetIndexBuffer(terrain_ib);

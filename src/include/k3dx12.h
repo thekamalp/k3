@@ -200,6 +200,14 @@ public:
     k3shaderBinding _binding;
 };
 
+class k3indirectArgSigImpl
+{
+public:
+    k3indirectArgSigImpl();
+    virtual ~k3indirectArgSigImpl();
+    ID3D12CommandSignature* _dx12_cmd_sig;
+};
+
 class k3memPoolImpl
 {
 public:
@@ -266,6 +274,7 @@ public:
     static D3D12_FILTER ConvertToDx12Fitler(k3texFilter filter);
     static D3D12_TEXTURE_ADDRESS_MODE ConvertToDx12AddrMode(k3texAddr addr_mode);
     static D3D12_HIT_GROUP_TYPE ConvertToDx12HitGroupType(k3rtHitGroupType hit_group_type);
+    static D3D12_INDIRECT_ARGUMENT_TYPE ConvertToDx12IndirectArgType(k3indirectArgType arg_type);
     static uint32_t _num_gfx;
     static IDXGIFactory6* _factory;
 #ifdef _DEBUG

@@ -182,7 +182,8 @@ enum class k3objType {
     LLIST_NODE,
     SAMPLE_DATA,
     SOUND_FONT,
-    COMPUTE_STATE
+    COMPUTE_STATE,
+    INDIRECT_ARG_SIG
 };
 
 class k3obj
@@ -1466,6 +1467,10 @@ class k3rtStateTableImpl;
 class k3rtStateTableObj;
 typedef k3ptr<k3rtStateTableObj> k3rtStateTable;
 
+class k3indirectArgSigImpl;
+class k3indirectArgSigObj;
+typedef k3ptr<k3indirectArgSigObj> k3indirectArgSig;
+
 class k3memPoolImpl;
 class k3memPoolObj;
 typedef k3ptr<k3memPoolObj> k3memPool;
@@ -1585,7 +1590,8 @@ enum class k3resourceState
     RESOLVE_DEST,
     RESOLVE_SOURCE,
     SHADING_RATE_SOURCE,
-    RT_ACCEL_STRUCT
+    RT_ACCEL_STRUCT,
+    INDIRECT_ARG
 };
 
 struct k3resourceDesc {
@@ -1616,6 +1622,7 @@ public:
     }
 
     K3API void getDesc(k3resourceDesc* desc);
+    K3API uint64_t getAddr() const;
 };
 
 enum class k3depthSelect
@@ -2294,6 +2301,7 @@ public:
     K3API void Copy(k3resource dest, k3resource source);
     K3API void Draw(uint32_t vertex_count, uint32_t vertex_start = 0, uint32_t instance_count = 1, uint32_t instance_start = 0, uint32_t index_start = 0);
     K3API void DrawText(const char* text, k3font font, const float fg_color[4], const float bg_color[4], int32_t x, int32_t y, k3fontAlignment alignment = k3fontAlignment::TOP_LEFT);
+    K3API void ExecIndirect(k3indirectArgSig arg_sig, uint32_t max_cmds, k3buffer arg_buf, uint64_t arg_buf_offset, k3buffer count_buf, uint64_t count_buf_offset);
 };
 
 enum class k3bindingType {
@@ -2686,6 +2694,110 @@ public:
     }
 };
 
+enum class k3indirectArgType {
+    DRAW,
+    DRAW_INDEXED,
+    DISPATCH,
+    VERTEX_BUFFER,
+    INDEX_BUFFER,
+    CONSTANT,
+    CONSTANT_BUFFER,
+    SHADER_RESOURCE,
+    UNORDERED_VIEW,
+    DISPATCH_RAYS,
+    DISPATCH_MESH,
+    INC_CONSTANT
+};
+
+struct k3indirectArgDesc {
+    k3indirectArgType arg_type;
+    union {
+        struct {
+            uint32_t slot;
+        } vertex_buffer;
+        struct {
+            uint32_t index;
+            uint32_t offset;
+            uint32_t num_values;
+        } constant;
+        struct {
+            uint32_t index;
+        } constant_buffer;
+        struct {
+            uint32_t index;
+        } shadrer_resource;
+        struct {
+            uint32_t index;
+        } unordered_view;
+        struct {
+            uint32_t index;
+            uint32_t offset;
+        } inc_constant;
+    };
+};
+
+struct k3indirectArgSigDesc {
+    k3shaderBinding binding;
+    uint32_t command_stride;
+    uint32_t num_draw_args;
+    k3indirectArgDesc* draw_args;
+};
+
+struct k3indirectDrawArg {
+    uint32_t num_verts_per_inst;
+    uint32_t num_inst;
+    uint32_t start_vert;
+    uint32_t start_inst;
+};
+
+struct k3indirectIndexedDrawArg {
+    uint32_t num_indices_per_inst;
+    uint32_t num_inst;
+    uint32_t start_index;
+    uint32_t start_vert;
+    uint32_t start_inst;
+};
+
+struct k3indirectDispatchArg {
+    uint32_t thread_group_x;
+    uint32_t thread_group_y;
+    uint32_t thread_group_z;
+};
+
+struct k3indirectVertexBufferArg {
+    uint64_t vb_addr;
+    uint32_t size;
+    uint32_t stride;
+};
+
+struct k3indirectIndexBufferArg {
+    uint64_t ib_addr;
+    uint32_t size;
+    uint32_t native_fmt;
+};
+
+struct k3indirectConstantBufferArg {
+    uint64_t cb_addr;
+    uint32_t size;
+};
+
+class k3indirectArgSigObj : public k3obj
+{
+private:
+    k3indirectArgSigImpl* _data;
+
+public:
+    k3indirectArgSigObj();
+    virtual ~k3indirectArgSigObj();
+    k3indirectArgSigImpl* getImpl();
+    const k3indirectArgSigImpl* getImpl() const;
+
+    virtual K3API k3objType getObjType() const
+    {
+        return k3objType::INDIRECT_ARG_SIG;
+    }
+};
+
 enum class k3memType {
     GPU,
     UPLOAD,
@@ -2798,6 +2910,7 @@ public:
     k3gfxImpl* getImpl();
     const k3gfxImpl* getImpl() const;
     void WinCreated(k3win w);
+    static K3API uint32_t NativeFormat(k3fmt fmt);
 
     virtual K3API k3objType getObjType() const
     {
@@ -2823,6 +2936,7 @@ public:
     K3API k3rtState CreateRTState(uint32_t num_elements, const k3rtStateDesc* desc);
     K3API k3rtStateTable CreateRTStateTable(const k3rtStateTableDesc* desc);
     K3API k3computeState CreateComputeState(const k3computeStateDesc* desc);
+    K3API k3indirectArgSig CreateIndirectArgSig(const k3indirectArgSigDesc* desc);
 
     K3API k3memPool CreateMemPool(uint64_t size, k3memType mem_type, uint32_t flag);
     K3API k3uploadImage CreateUploadImage();

@@ -366,21 +366,33 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
         inv_bind_pose[2] = texture_set[bone_tex_index].Load(pose_coord);
         inv_bind_pose[3] = float4(0.0, 0.0, 0.0, 1.0);
     
-        mat[bone_id] = scale_to_mat(scaling);
-        mat[bone_id] = mul(quat_to_mat(rot_quat), mat[bone_id]);
-        mat[bone_id] = mul(pos_to_mat(position.xyz), mat[bone_id]);
+        float4x4 cur_mat;
+        cur_mat = scale_to_mat(scaling);
+        cur_mat = mul(quat_to_mat(rot_quat), cur_mat);
+        cur_mat = mul(pos_to_mat(position.xyz), cur_mat);
+        mat[bone_id] = cur_mat;
     }
 
     uint i;
     // loop through log2(max_bones)
     for (i = 0; i < 7; i++) {
+        uint parent_id = ~0;
+        uint new_parent = ~0;
+        float4x4 new_mat = (float4x4) 0;
+
         GroupMemoryBarrierWithGroupSync();
         if (bone_id < num_bones) {
-            uint parent_id = parent[bone_id];
-            if (parent_id < 128) {
-                parent[bone_id] = parent[parent_id];
-                mat[bone_id] = mul(mat[parent_id], mat[bone_id]);
+            parent_id = parent[bone_id];
+            if (parent_id < num_bones) {
+                new_parent = parent[parent_id];
+                new_mat = mul(mat[parent_id], mat[bone_id]);
             }
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+        if (bone_id < num_bones && parent_id < num_bones) {
+            parent[bone_id] = new_parent;
+            mat[bone_id] = new_mat;
         }
     }
     
