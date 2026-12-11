@@ -5,7 +5,9 @@
 
 #define GPU_ANIMATION
 #define EXEC_INDIRECT
-//#define GPU_INDIRECT_GEN
+#define GPU_INDIRECT_GEN
+
+static const uint32_t OBJ_FLAG_VISIBLE = 0x00000001;
 
 struct obj_prop_t {
     float world[16];
@@ -13,7 +15,7 @@ struct obj_prop_t {
     float diffuse_color[3];
     uint32_t diffuse_map_index;
     uint32_t normal_map_index;
-    uint32_t prim_start;
+    uint32_t vert_start;
     uint32_t bone_mat_start;
     uint32_t bone_tex_index;
     // anim_coord[0] is the coordinate for the first frame
@@ -22,7 +24,9 @@ struct obj_prop_t {
     float anim_coord[3];
     uint32_t bone_start;
     uint32_t num_bones;
-    uint32_t dummy[3];
+    uint32_t index_start;
+    uint32_t num_indices;
+    uint32_t flags;
 };
 
 struct indirect_arg_t {
@@ -78,6 +82,7 @@ private:
 #ifdef GPU_INDIRECT_GEN
     k3buffer cb_indirect_args;
     k3buffer cb_draw_count;
+    k3computeState compute_visibility;
 #else
     k3uploadBuffer cb_indirect_args_upload[NUM_VERSIONS];
     k3buffer cb_indirect_args[NUM_VERSIONS];
@@ -257,7 +262,7 @@ void App::Setup()
         scene->genBoneTexture(gfx, cmd_buf, &vdesc);
     }
 
-    k3bindingParam bind_params[6];
+    k3bindingParam bind_params[8];
     bind_params[0].type = k3bindingType::VIEW_SET;
     bind_params[0].view_set_desc.type = k3shaderBindType::CBV;
     bind_params[0].view_set_desc.num_views = 1;
@@ -293,6 +298,18 @@ void App::Setup()
     bind_params[5].view_set_desc.reg = 2;
     bind_params[5].view_set_desc.space = 0;
     bind_params[5].view_set_desc.offset = 5;
+    bind_params[6].type = k3bindingType::VIEW_SET;
+    bind_params[6].view_set_desc.type = k3shaderBindType::UAV;
+    bind_params[6].view_set_desc.num_views = 1;
+    bind_params[6].view_set_desc.reg = 0;
+    bind_params[6].view_set_desc.space = 0;
+    bind_params[6].view_set_desc.offset = 6;
+    bind_params[7].type = k3bindingType::VIEW_SET;
+    bind_params[7].view_set_desc.type = k3shaderBindType::UAV;
+    bind_params[7].view_set_desc.num_views = 1;
+    bind_params[7].view_set_desc.reg = 1;
+    bind_params[7].view_set_desc.space = 0;
+    bind_params[7].view_set_desc.offset = 6;
 
     k3samplerDesc sdesc = { 0 };
     sdesc.filter = k3texFilter::ANISOTROPIC;
@@ -455,6 +472,17 @@ void App::Setup()
     cs_state_desc.compute_shader = cs;
     cs_state_desc.shader_binding = compute_binding;
     compute_bones = gfx->CreateComputeState(&cs_state_desc);
+
+#ifdef EXEC_INDIRECT
+#ifdef GPU_INDIRECT_GEN
+    cs = gfx->CreateShaderFromCompiledFile("visibility_cs.cso");
+    compute_binding = gfx->CreateShaderBinding(8, bind_params, 1, &sdesc);
+
+    cs_state_desc.compute_shader = cs;
+    cs_state_desc.shader_binding = compute_binding;
+    compute_visibility = gfx->CreateComputeState(&cs_state_desc);
+#endif
+#endif
 
     k3uploadBuffer terrain_up_ib = gfx->CreateUploadBuffer();
     k3uploadBuffer terrain_up_vb = gfx->CreateUploadBuffer();
@@ -641,11 +669,15 @@ void App::UpdateResources(uint32_t v)
         memcpy(obj_data[i].diffuse_color, scene->getDiffuseColor(i), 3 * sizeof(float));
         obj_data[i].diffuse_map_index = scene->getDiffuseMapIndex(i);
         obj_data[i].normal_map_index = scene->getNormalMapIndex(i);
-        obj_data[i].prim_start = scene->getStartPrim(i);
+        obj_data[i].vert_start = scene->getStartVert(i);
         obj_data[i].bone_mat_start = bone_mat_start;
         obj_data[i].bone_start = scene->getAnimObjOffset(anim_start + anim);
         obj_data[i].num_bones = scene->getAnimNumObjs(anim_start + anim);
         obj_data[i].bone_tex_index = bone_tex_index;
+        obj_data[i].index_start = 3 * scene->getStartPrim(i);
+        obj_data[i].num_indices = 3 * scene->getNumPrims(i);
+        obj_data[i].flags = 0x0;
+        obj_data[i].flags |= (scene->getVisibility(i) > 0.5f) ? OBJ_FLAG_VISIBLE : 0x0;
         if (anim_transition >= 0.0f) {
             anim_transition += ((float)delta_t) / ANIM_TRANSITION_TIME_MSEC;
             if (anim_transition >= 1.0f) {
@@ -786,6 +818,24 @@ void App::Display()
     fence->WaitGpuFence(version - NUM_VERSIONS);
     UpdateResources(v);
 
+#ifdef EXEC_INDIRECT
+#ifdef GPU_INDIRECT_GEN
+    cmd_buf->TransitionResource(cb_indirect_args->GetResource(), k3resourceState::UAV);
+    cmd_buf->TransitionResource(cb_draw_count->GetResource(), k3resourceState::UAV);
+    cmd_buf->SetComputeState(compute_visibility);
+    cmd_buf->SetComputeConstantBuffer(0, cb_camera[v]);
+    cmd_buf->SetComputeShaderView(1, scene->getBoneTexture());
+    cmd_buf->SetComputeConstantBuffer(2, cb_obj[v]);
+    cmd_buf->SetComputeConstantBuffer(4, scene->getLightBuffer());
+    cmd_buf->SetComputeConstantBuffer(5, cb_bone);
+    cmd_buf->SetComputeConstantBuffer(6, cb_indirect_args);
+    cmd_buf->SetComputeConstantBuffer(7, cb_draw_count);
+    cmd_buf->ComputeDispatch(scene->getNumObjects(), 1, 1);
+    cmd_buf->TransitionResource(cb_indirect_args->GetResource(), k3resourceState::INDIRECT_ARG);
+    cmd_buf->TransitionResource(cb_draw_count->GetResource(), k3resourceState::INDIRECT_ARG);
+#endif
+#endif
+
 #ifdef GPU_ANIMATION
     if (scene->getNumBones()) {
         cmd_buf->TransitionResource(cb_bone->GetResource(), k3resourceState::UAV);
@@ -825,6 +875,7 @@ void App::Display()
     cmd_buf->SetRenderTargets(&rt);
 #ifdef EXEC_INDIRECT
 #ifdef GPU_INDIRECT_GEN
+    cmd_buf->ExecIndirect(indirect_arg_sig, scene->getNumObjects(), cb_indirect_args, 0, cb_draw_count, 0);
 #else
     cmd_buf->ExecIndirect(indirect_arg_sig, draw_count, cb_indirect_args[v], 0, NULL, 0);
 #endif

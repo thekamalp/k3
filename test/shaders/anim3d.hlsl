@@ -55,13 +55,15 @@ cbuffer camera : register(b0)
 
 SamplerState sampleLinear : register(s0);
 
+static const uint OBJ_FLAG_VISIBLE = 0x00000001;
+
 struct object_t {
     row_major float4x4 world;
     row_major float4x4 iworld;
     float3 diffuse_color;
     uint diffuse_map_index;
     uint normal_map_index;
-    uint prim_start;
+    uint vert_start;
     uint bone_mat_start;
     uint bone_tex_index;
     // anim_coord.x is the coordinate for the first frame
@@ -70,7 +72,18 @@ struct object_t {
     float3 anim_coord;
     uint bone_start;
     uint num_bones;
-    uint3 dummy;
+    uint index_start;
+    uint num_indices;
+    uint flags;
+};
+
+struct indirect_arg_t {
+    uint obj_id;
+    uint num_indices_per_inst;
+    uint num_inst;
+    uint start_index;
+    uint start_vert;
+    uint start_inst;
 };
 
 cbuffer object : register(b1)
@@ -85,6 +98,9 @@ Texture2DArray<float4> texture_set[] : register(t3);
 StructuredBuffer<light_t> light : register(t1);
 
 RWStructuredBuffer<bone_t> bone : register(u2);
+
+RWStructuredBuffer<indirect_arg_t> draw_args : register(u0);
+RWByteAddressBuffer draw_count : register(u1);
 
 VS2PS vs_main(VS_IN i)
 {
@@ -143,6 +159,30 @@ float4 ps_main(VS2PS i) : SV_Target
     color = color * dot(normal, light_dir);
 
     return color;
+}
+
+[numthreads(32, 1, 1)]
+void cs_visibility(uint3 dispatch_id : SV_DispatchThreadID)
+{
+    uint obj_id = dispatch_id.x;
+    bool visible = (obj_prop[obj_id].flags & OBJ_FLAG_VISIBLE) ? true : false;
+    uint wave_append_count = WaveActiveCountBits(visible);
+    if (wave_append_count > 0) {
+        uint offset = 0;
+        if (WaveIsFirstLane()) {
+            draw_count.InterlockedAdd(0, wave_append_count, offset);
+        }
+        offset = WaveReadLaneFirst(offset);
+        offset += WavePrefixCountBits(visible);
+        if (visible) {
+            draw_args[offset].obj_id = obj_id;
+            draw_args[offset].start_index = obj_prop[obj_id].index_start;
+            draw_args[offset].num_indices_per_inst = obj_prop[obj_id].num_indices;
+            draw_args[offset].start_vert = obj_prop[obj_id].vert_start;
+            draw_args[offset].start_inst = 0;
+            draw_args[offset].num_inst = 1;
+        }
+    }
 }
 
 float4x4 quat_to_mat(float4 s)
