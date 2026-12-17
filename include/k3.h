@@ -2139,9 +2139,13 @@ public:
     K3API uint32_t getNumAnims(uint32_t obj);
     K3API float* getTransform(uint32_t obj);
     K3API float* getDiffuseColor(uint32_t obj);
+    K3API float getRoughnessFactor(uint32_t obj);
+    K3API float getMetalnessFactor(uint32_t obj);
     K3API float getEmissiveFactor(uint32_t obj);
     K3API uint32_t getDiffuseMapIndex(uint32_t obj);
     K3API uint32_t getNormalMapIndex(uint32_t obj);
+    K3API uint32_t getRoughnessMapIndex(uint32_t obj);
+    K3API uint32_t getMetalnessMapIndex(uint32_t obj);
     K3API float getVisibility(uint32_t obj);
     K3API void setVisibility(uint32_t obj, float v);
     K3API float getEmptyVisibility(uint32_t empty);

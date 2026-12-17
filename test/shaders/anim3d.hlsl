@@ -17,7 +17,9 @@ struct TERRAIN_VS_IN
 
 struct VS2PS {
     float4 pos : SV_POSITION;
-    float4 light : COLOR;
+    float3 light : COLOR0;
+    float3 cam : COLOR1;
+    float3 zenith : COLOR2;
     float2 texcoord : TEXCOORD0;
 };
 
@@ -30,6 +32,10 @@ struct skin_t {
     uint4 bone_id;
     float4 weights;
 };
+
+static const uint LIGHT_TYPE_POINT = 0;
+static const uint LIGHT_TYPE_DIRECTIONAL = 1;
+static const uint LIGHT_TYPE_SPOT = 2;
 
 struct light_t {
     float3 position;
@@ -61,8 +67,12 @@ struct object_t {
     row_major float4x4 world;
     row_major float4x4 iworld;
     float3 diffuse_color;
+    float roughness_factor;
+    float metalness_factor;
     uint diffuse_map_index;
     uint normal_map_index;
+    uint roughness_map_index;
+    uint metalness_map_index;
     uint vert_start;
     uint bone_mat_start;
     uint bone_tex_index;
@@ -91,6 +101,17 @@ cbuffer object : register(b1)
     uint obj_id;
 }
 
+struct pbr_t {
+    float3 albedo;
+    float metalness;
+    float roughness;
+    float3 cam_dir;
+    float3 normal;
+    float3 light_dir;
+    float3 light_color;
+    float3 zenith;
+};
+
 StructuredBuffer<object_t> obj_prop : register(t0);
 
 Texture2DArray<float4> texture_set[] : register(t3);
@@ -104,47 +125,234 @@ RWByteAddressBuffer draw_count : register(u1);
 
 VS2PS vs_main(VS_IN i)
 {
-    float4 world_pos = float4(i.pos, 1.0);
-    float3 light_dir = normalize(light[0].position);
-    light_dir = mul(obj_prop[obj_id].iworld, float4(light_dir, 0.0f)).xyz;
-
+    // Get the vertex position in model space
+    float3 model_vert_pos = i.pos;
+    // if there is skinning, transform by each of the bones
     if (i.bone_weight[0] >= 0.1) {
-        float4 accum_world_pos = float4(0.0, 0.0, 0.0, 0.0);
-        float3 accum_light_dir = float3(0.0, 0.0, 0.0);
-        uint l;
-        for (l = 0; l < 4; l = l + 1) {
-            accum_light_dir += i.bone_weight[l] * mul(bone[obj_prop[obj_id].bone_mat_start + i.bone_id[l]].ibone_mat, light_dir);
-            accum_world_pos += i.bone_weight[l] * mul(bone[obj_prop[obj_id].bone_mat_start + i.bone_id[l]].bone_mat, world_pos);
+        float3 accum_vert_pos = float3(0.0, 0.0, 0.0);
+        uint b;
+        for (b = 0; b < 4; b += 1) {
+            float4x4 bone_mat = bone[obj_prop[obj_id].bone_mat_start + i.bone_id[b]].bone_mat;
+            accum_vert_pos += i.bone_weight[b] * mul(bone_mat, float4(model_vert_pos, 1.0)).xyz;
         }
-        light_dir = accum_light_dir;
-        world_pos = accum_world_pos;
-        //light_dir = mul(bone[0].ibone_mat, float4(light_dir, 0.0f)).xyz;
-        //world_pos = mul(bone[0].bone_mat, world_pos);
+        model_vert_pos = accum_vert_pos;
     }
+    // transform to world space
+    float3 world_vert_pos = mul(obj_prop[obj_id].world, float4(model_vert_pos, 1.0)).xyz;
 
-    world_pos = mul(obj_prop[obj_id].world, world_pos);
-
+    // Compute the light and camera directions in world space
+    float3 world_light_pos = light[0].position;
+    float3 world_light_dir;
+    if (light[0].light_type == LIGHT_TYPE_DIRECTIONAL) {
+        world_light_dir = world_light_pos;
+    } else {
+        world_light_dir = world_light_pos - world_vert_pos;
+    }
+    world_light_dir = normalize(world_light_dir);
+    
+    // For the camera, get the position as a homogenuous coordinate, and do w divide to get to world space
+    float4 homog_cam_pos = mul(ivp, float4(0.0, 0.0, 1.0, 0.0));
+    float3 world_cam_pos = homog_cam_pos.xyz / homog_cam_pos.w;
+    float3 world_cam_dir = normalize(world_cam_pos - world_vert_pos);
+    
+    // The zenith points in +z axis in world space
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+    
+    // Transform model space
+    float4x4 iworld = obj_prop[obj_id].iworld;
+    float3 model_light_dir = mul(iworld, float4(world_light_dir, 0.0)).xyz;
+    float3 model_cam_dir = mul(iworld, float4(world_cam_dir, 0.0)).xyz;
+    float3 model_zenith_dir = mul(iworld, float4(world_zenith_dir, 0.0)).xyz;
+    
+    // if there is skinning, transform light/camera/zenith by inverse of each bone
+    if (i.bone_weight[0] >= 0.1) {
+        float3 accum_light_dir = float3(0.0, 0.0, 0.0);
+        float3 accum_cam_dir = float3(0.0, 0.0, 0.0);
+        float3 accum_zenith_dir = float3(0.0, 0.0, 0.0);
+        uint b;
+        for (b = 0; b < 4; b += 1) {
+            float4x4 ibone_mat = bone[obj_prop[obj_id].bone_mat_start + i.bone_id[b]].ibone_mat;
+            accum_light_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_light_dir, 0.0)).xyz;
+            accum_cam_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_cam_dir, 0.0)).xyz;
+            accum_zenith_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_zenith_dir, 0.0)).xyz;
+        }
+        model_light_dir = accum_light_dir;
+        model_cam_dir = accum_cam_dir;
+        model_zenith_dir = accum_zenith_dir;
+    }
+    
+    // Generate the outputs
     VS2PS o;
-    o.pos = mul(vp, world_pos);
+    // Multiply the vertex by view-proojection matrix
+    o.pos = mul(vp, float4(world_vert_pos, 1.0));
+    
+    // Create tangent space matrix
     float3 normal = i.norm.xyz;
     float3 tangent = i.tang.yzw;
     float3 bitangent = cross(tangent, normal);
     float3x3 tan_mat = float3x3(tangent, bitangent, normal);
-
-    o.light.xyz = mul(tan_mat, light_dir);
-    o.light.w = 1.0;
+    
+    // Transform light and camera directions to tangent space
+    o.light = mul(tan_mat, model_light_dir);
+    o.cam = mul(tan_mat, model_cam_dir);
+    o.zenith = mul(tan_mat, model_zenith_dir);
     o.texcoord = float2(i.norm.w, i.tang.x);
     return o;
+}
+
+// Physically based redeering
+// This code is adopted from Nadrin/PBR
+// https://github.com/Nadrin/PBR/blob/master/data/shaders/hlsl/pbr.hlsl
+
+// MIT License
+// 
+// Copyright (c) 2017-2018 Michał Siejak
+// 
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+// 
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+// 
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+static const float PI = 3.141592654;
+static const float Epsilon = 0.00001;
+
+// Constant normal incidence Fresnel actor for all dielectrics
+static const float3 Fdielectric = 0.04;
+
+// Schlick's approximation of the Fresnel factor
+float3 fresnelSchlick(float3 F0, float cosTheta)
+{
+    return F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
+}
+
+// GGX/Townbridge-Reitz normal distribution function
+// Uses Disney's reparametrization of alpha = roughness ^ 2
+float ndfGGX(float cosLh, float roughness)
+{
+    float alpha = roughness * roughness;
+    float alphaSq = alpha * alpha;
+    
+    float denorm = (cosLh * cosLh) * (alphaSq - 1.0) + 1.0;
+    return alphaSq / (PI * denorm * denorm);
+}
+
+// Single term for separable Schlick-GGX below
+float gaSchlickG1(float cosTheta, float k)
+{
+    return cosTheta / (cosTheta * (1.0 - k) + k);
+}
+
+// Schlick-GGX approximation of geometric attenuation function using Smith's method
+float gaSchlickGGX(float cosLi, float cosLo, float roughness)
+{
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return gaSchlickG1(cosLi, k) * gaSchlickG1(cosLo, k);
+}
+
+// Generates final lighting contribution for a given light
+float3 gen_pbr(pbr_t i)
+{
+    // Fresnel reflectance at normal incidence (for metals use albedo color)
+    float3 F0 = lerp(Fdielectric, i.albedo, i.metalness);
+    
+    // Outgoing light direction (towards camera)
+    float3 Lo = i.cam_dir;
+    
+    // Incoming light direction
+    float3 Li = i.light_dir;
+    // Light radiance
+    float3 Lrad = i.light_color;
+    
+    // Get the zenith direction
+    float3 zenith = i.zenith;
+    
+    // Half vector between Li and Lo
+    float3 Lh = normalize(Li + Lo);
+    
+    // Calculate angles between the surface normal and various light vectors
+    float cosLi = max(0.0, dot(i.normal, Li));
+    float cosLo = max(0.0, dot(i.normal, Lo));
+    float cosLh = max(0.0, dot(i.normal, Lh));
+
+    // Calculate Fresnel term for direct lighting
+    float3 F = fresnelSchlick(F0, max(0.0, dot(Lh, Lo)));
+    // Calculate normal distribution for specular BRDF
+    float D = ndfGGX(cosLh, i.roughness);
+    // Calculate geometric attenuation for specular BRDF
+    float G = gaSchlickGGX(cosLi, cosLo, i.roughness);
+
+    // Diffuse scattering happens due to light being refracted multiple times by a dielectric medium.
+    // Metals on the other hand either relfect or absorb energy, so diffues contribution is always zero.
+    // To be energy conserving we must scale diffuse BRDF contrbution based on Fresnel factor and metalness.
+    float3 kd = lerp(float3(1.0, 1.0, 1.0) - F, float3(0.0, 0.0, 0.0), i.metalness);
+    
+    // Lambert diffuse BRDF
+    // We don't scale by 1/PI for lighting and material units to be more convenient
+    // See https://seblagarde.wordpress.com/2012/01/08/pi-or-not-to-pi-in-game-lighting-equation/
+    float3 diffuseBRDF = kd * i.albedo;
+    
+    // Cook-Torrance specular microfacet BRDF
+    float3 specularBRDF = PI * (F * D * G) / max(Epsilon, 4.0 * cosLi * cosLo);
+
+    // Total contribution for this light
+    float3 directLigting = (diffuseBRDF + specularBRDF) * Lrad * cosLi;
+    
+    // Ambient lighting (IBL)
+    float3 sky_color = float3(0.0, 0.125, 0.25);
+    float3 horizon_color = float3(0.25, 0.25, 0.25);
+    float3 ground_color = float3(0.25, 0.125, 0.0);
+    
+    // Compute the irradiance using 3 colors, for sky, ground and horizon
+    // we scale each based on the normal relatice to teh zenith
+    float sky_factor = max(0.0, dot(zenith, i.normal));
+    float ground_factor = max(0.0, dot(-zenith, i.normal));
+    float horizon_factor = 1.0 - sky_factor - ground_factor;
+    float3 irradiance = sky_factor * sky_color + horizon_factor * horizon_color + ground_factor * ground_color;
+
+    // Calculate Fresnel term for ambient lighting
+    float3 Fa = fresnelSchlick(F0, cosLo);
+    
+    // Get diffuse contribution factor (as wit direct lighting)
+    float3 kda = lerp(1.0 - Fa, 0.0, i.metalness);
+    
+    float3 diffuseIBL = kda * i.albedo * irradiance;
+    
+    // Gross simplification, since there is no environment map
+    float3 specularIBL = F0 * irradiance;
+    
+    float3 ambientLighting = diffuseIBL + specularIBL;
+    
+    return directLigting + ambientLighting;
 }
 
 float4 ps_main(VS2PS i) : SV_Target
 {
     float3 uv = float3(i.texcoord, 0.0);
     float3 light_dir = normalize(i.light.xyz);
+    float3 cam_dir = normalize(i.cam.xyz);
+    float3 zenith = normalize(i.zenith.xyz);
     float3 normal;
     float4 color;
+    float roughness = obj_prop[obj_id].roughness_factor;
+    float metalness = obj_prop[obj_id].metalness_factor;
     uint diffuse_texture_index = obj_prop[obj_id].diffuse_map_index;
     uint normal_texture_index = obj_prop[obj_id].normal_map_index;
+    uint roughness_texture_index = obj_prop[obj_id].roughness_map_index;
+    uint metalness_texture_index = obj_prop[obj_id].metalness_map_index;
     if (diffuse_texture_index != 0xffffffff) {
         color = texture_set[diffuse_texture_index].Sample(sampleLinear, uv);
     } else {
@@ -155,8 +363,31 @@ float4 ps_main(VS2PS i) : SV_Target
     } else {
         normal = float3(0.0, 0.0, 1.0);
     }
+    if (roughness_texture_index != 0xffffffff && roughness_texture_index == metalness_texture_index) {
+        // This is in ORM (Occlusion, Roughness, Metalness) format
+        float3 occ_metal_rough = texture_set[roughness_texture_index].Sample(sampleLinear, uv).xyz;
+        roughness *= occ_metal_rough.y;
+        metalness *= occ_metal_rough.z;
+    } else {
+        if (roughness_texture_index != 0xffffffff) {
+            roughness *= texture_set[roughness_texture_index].Sample(sampleLinear, uv).x;
+        }
+        if (metalness_texture_index != 0xffffffff) {
+            metalness *= texture_set[metalness_texture_index].Sample(sampleLinear, uv).x;
+        }
+    }
 
-    color = color * dot(normal, light_dir);
+    pbr_t p;
+    p.albedo = color.xyz;
+    p.cam_dir = cam_dir;
+    p.light_color = light[0].color;
+    p.light_dir = light_dir;
+    p.metalness = metalness;
+    p.normal = normal;
+    p.roughness = roughness;
+    p.zenith = zenith;
+    color.rgb = gen_pbr(p);
+    color.a = 1.0;
 
     return color;
 }
@@ -330,7 +561,7 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
         bone_coord.y += 1;
         float3 scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
         bone_coord.x -= 1;
-        float3 position1 = texture_set[bone_tex_index].Load(bone_coord);
+        float3 position1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
         bone_coord.x -= 1;
         float4 rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
         
@@ -352,7 +583,7 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
             bone_coord.y += 1;
             scaling1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
             bone_coord.x -= 1;
-            position1 = texture_set[bone_tex_index].Load(bone_coord);
+            position1 = texture_set[bone_tex_index].Load(bone_coord).xyz;
             bone_coord.x -= 1;
             rot_quat1 = texture_set[bone_tex_index].Load(bone_coord);
             
@@ -446,18 +677,49 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
 
 VS2PS terrain_vs(TERRAIN_VS_IN i)
 {
-    float4 world_pos = float4(i.pos, 1.0);
-    float3 light_dir = normalize(light[0].position);
+    // Get the vertex position in model space
+    float3 model_vert_pos = i.pos;
+    // for terrain, it is already in world space
+    float3 world_vert_pos = model_vert_pos;
 
+    // Compute the light and camera directions in world space
+    float3 world_light_pos = light[0].position;
+    float3 world_light_dir;
+    if (light[0].light_type == LIGHT_TYPE_DIRECTIONAL) {
+        world_light_dir = world_light_pos;
+    } else {
+        world_light_dir = world_light_pos - world_vert_pos;
+    }
+    world_light_dir = normalize(world_light_dir);
+    
+    // For the camera, get the position as a homogenuous coordinate, and do w divide to get to world space
+    float4 homog_cam_pos = mul(ivp, float4(0.0, 0.0, 1.0, 0.0));
+    float3 world_cam_pos = homog_cam_pos.xyz / homog_cam_pos.w;
+    float3 world_cam_dir = normalize(world_cam_pos - world_vert_pos);
+    
+    // The zenith points in +z axis in world space
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+
+    // model and world space are the same
+    float3 model_light_dir = world_light_dir;
+    float3 model_cam_dir = world_cam_dir;
+    float3 model_zenith_dir = world_zenith_dir;
+    
+    // Generate the outputs
     VS2PS o;
-    o.pos = mul(vp, world_pos);
+    // Multiply the vertex by view-proojection matrix
+    o.pos = mul(vp, float4(world_vert_pos, 1.0));
+    
+    // Create tangent space matrix
     float3 normal = i.norm.xyz;
     float3 tangent = i.tang.yzw;
     float3 bitangent = cross(tangent, normal);
     float3x3 tan_mat = float3x3(tangent, bitangent, normal);
-
-    o.light.xyz = mul(tan_mat, light_dir);
-    o.light.w = 1.0;
+    
+    // Transform light and camera directions to tangent space
+    o.light = mul(tan_mat, model_light_dir);
+    o.cam = mul(tan_mat, model_cam_dir);
+    o.zenith = mul(tan_mat, model_zenith_dir);
     o.texcoord = float2(i.norm.w, i.tang.x);
     return o;
 }
@@ -466,6 +728,8 @@ float4 terrain_ps(VS2PS i) : SV_Target
 {
     float3 uv = float3(i.texcoord, 0.0);
     float3 light_dir = normalize(i.light.xyz);
+    float3 cam_dir = normalize(i.cam.xyz);
+    float3 zenith = normalize(i.zenith.xyz);
     float3 normal;
     float4 color;
     uint diffuse_texture_index = 0;
@@ -482,9 +746,7 @@ float4 terrain_ps(VS2PS i) : SV_Target
         float c = cos(rot_amount);
         float s = sin(rot_amount);
         float2x2 rot_mat = float2x2(c, -s, s, c);
-        //uv = frac(uv) - 0.5;
         uv.xy = mul(rot_mat, uv.xy);
-        //uv = uv + 0.5;
     }
     if (diffuse_texture_index != 0xffffffff)
     {
@@ -494,14 +756,23 @@ float4 terrain_ps(VS2PS i) : SV_Target
     }
     if (normal_texture_index != 0xffffffff)
     {
-        //normal = normalize(2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xyz - 1.0);
         normal.xy = 2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xy - 1.0;
         normal.z = sqrt(1.0 - normal.x * normal.x - normal.y - normal.y);
     } else {
         normal = float3(0.0, 0.0, 1.0);
     }
 
-    color = color * dot(normal, light_dir);
+    pbr_t p;
+    p.albedo = color.xyz;
+    p.cam_dir = cam_dir;
+    p.light_color = light[0].color;
+    p.light_dir = light_dir;
+    p.metalness = 0.0;
+    p.normal = normal;
+    p.roughness = 0.95;
+    p.zenith = zenith;
+    color.rgb = gen_pbr(p);
+    color.a = 1.0;
 
     return color;
 }

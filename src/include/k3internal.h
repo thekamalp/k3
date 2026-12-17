@@ -174,10 +174,14 @@ struct k3meshModel {
     float scaling[3];
     uint32_t num_anims;
     float diffuse_color[3];
+    float roughness_factor;
+    float metalness_factor;
     float emissive_factor;
     float visibility;
     uint32_t diffuse_map_index;
     uint32_t normal_map_index;
+    uint32_t roughness_map_index;
+    uint32_t metalness_map_index;
     uint32_t flags;
 };
 

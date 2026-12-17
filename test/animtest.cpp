@@ -13,8 +13,12 @@ struct obj_prop_t {
     float world[16];
     float iworld[16];
     float diffuse_color[3];
+    float roughness_factor;
+    float metalness_factor;
     uint32_t diffuse_map_index;
     uint32_t normal_map_index;
+    uint32_t roughness_map_index;
+    uint32_t metalness_map_index;
     uint32_t vert_start;
     uint32_t bone_mat_start;
     uint32_t bone_tex_index;
@@ -667,8 +671,12 @@ void App::UpdateResources(uint32_t v)
         memcpy(obj_data[i].iworld, scene->getTransform(i), 16 * sizeof(float));
         k3m4_Inverse(obj_data[i].iworld);
         memcpy(obj_data[i].diffuse_color, scene->getDiffuseColor(i), 3 * sizeof(float));
+        obj_data[i].roughness_factor = scene->getRoughnessFactor(i);
+        obj_data[i].metalness_factor = scene->getMetalnessFactor(i);
         obj_data[i].diffuse_map_index = scene->getDiffuseMapIndex(i);
         obj_data[i].normal_map_index = scene->getNormalMapIndex(i);
+        obj_data[i].roughness_map_index = scene->getRoughnessMapIndex(i);
+        obj_data[i].metalness_map_index = scene->getMetalnessMapIndex(i);
         obj_data[i].vert_start = scene->getStartVert(i);
         obj_data[i].bone_mat_start = bone_mat_start;
         obj_data[i].bone_start = scene->getAnimObjOffset(anim_start + anim);
