@@ -182,6 +182,7 @@ struct k3meshModel {
     uint32_t normal_map_index;
     uint32_t roughness_map_index;
     uint32_t metalness_map_index;
+    uint32_t emissive_map_index;
     uint32_t flags;
 };
 

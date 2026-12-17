@@ -2146,6 +2146,7 @@ public:
     K3API uint32_t getNormalMapIndex(uint32_t obj);
     K3API uint32_t getRoughnessMapIndex(uint32_t obj);
     K3API uint32_t getMetalnessMapIndex(uint32_t obj);
+    K3API uint32_t getEmissiveMapIndex(uint32_t obj);
     K3API float getVisibility(uint32_t obj);
     K3API void setVisibility(uint32_t obj, float v);
     K3API float getEmptyVisibility(uint32_t empty);

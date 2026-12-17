@@ -1433,6 +1433,15 @@ K3API uint32_t k3meshObj::getMetalnessMapIndex(uint32_t obj)
     }
 }
 
+K3API uint32_t k3meshObj::getEmissiveMapIndex(uint32_t obj)
+{
+    if (obj < _data->_num_models) {
+        return _data->_model[obj].emissive_map_index;
+    } else {
+        return NULL;
+    }
+}
+
 K3API float k3meshObj::getVisibility(uint32_t obj)
 {
     if (obj < _data->_num_models) {
@@ -3120,6 +3129,7 @@ struct k3fbxMaterialData {
     uint32_t normal_texture_index;
     uint32_t roughness_texture_index;
     uint32_t metalness_texture_index;
+    uint32_t emissive_texture_index;
 };
 
 static const uint32_t K3_FBX_FILENAME_SIZE = 64;
@@ -3298,6 +3308,7 @@ static const uint64_t CONNECT_TYPE_DIFFUSE_MAP = 1;
 static const uint64_t CONNECT_TYPE_NORMAL_MAP = 2;
 static const uint64_t CONNECT_TYPE_ROUGHNESS_MAP = 3;
 static const uint64_t CONNECT_TYPE_METALNESS_MAP = 4;
+static const uint64_t CONNECT_TYPE_EMISSIVE_MAP = 5;
 static const uint64_t CONNECT_TYPE_X_AXIS = 0x100;
 static const uint64_t CONNECT_TYPE_Y_AXIS = 0x101;
 static const uint64_t CONNECT_TYPE_Z_AXIS = 0x102;
@@ -3456,6 +3467,9 @@ void connectFbxNode(k3fbxData* fbx, uint64_t* id)
                     break;
                 case CONNECT_TYPE_METALNESS_MAP:
                     fbx->material[index1].metalness_texture_index = index0;
+                    break;
+                case CONNECT_TYPE_EMISSIVE_MAP:
+                    fbx->material[index1].emissive_texture_index = index0;
                     break;
                 }
             }
@@ -3788,6 +3802,7 @@ void readFbxNode(k3fbxData* fbx, k3fbxNodeType parent_node, uint32_t level, FILE
                 fbx->material[fbx->num_materials].normal_texture_index = ~0;
                 fbx->material[fbx->num_materials].roughness_texture_index = ~0;
                 fbx->material[fbx->num_materials].metalness_texture_index = ~0;
+                fbx->material[fbx->num_materials].emissive_texture_index = ~0;
             }
             fbx->num_materials++;
             fbx_node_argument = 0;
@@ -4712,6 +4727,8 @@ void readFbxNode(k3fbxData* fbx, k3fbxNodeType parent_node, uint32_t level, FILE
                             connect_id[connect_index] = CONNECT_TYPE_ROUGHNESS_MAP;
                         } else if (!strncmp(str, "ReflectionFactor", 17)) {
                             connect_id[connect_index] = CONNECT_TYPE_METALNESS_MAP;
+                        } else if (!strncmp(str, "Emissive", 9)) {
+                            connect_id[connect_index] = CONNECT_TYPE_EMISSIVE_MAP;
                         } else if (!strncmp(str, "d|X", 4)) {
                             connect_id[connect_index] = CONNECT_TYPE_X_AXIS;
                         } else if (!strncmp(str, "d|Y", 4)) {
@@ -5272,6 +5289,7 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
             mesh_impl->_model[dest_index].normal_map_index = ~0;
             mesh_impl->_model[dest_index].roughness_map_index = ~0;
             mesh_impl->_model[dest_index].metalness_map_index = ~0;
+            mesh_impl->_model[dest_index].emissive_map_index = ~0;
             mesh_impl->_model[dest_index].visibility = fbx.model[i].visibility;
             mesh_impl->_model[dest_index].flags = 0x0;
             if (fbx.model[i].dynamic) {
@@ -5319,6 +5337,10 @@ K3API k3mesh k3gfxObj::CreateMesh(k3meshDesc* desc)
                 texture_index = fbx.material[material_index].metalness_texture_index;
                 if (texture_index != ~0) {
                     mesh_impl->_model[dest_index].metalness_map_index = texture_index;
+                }
+                texture_index = fbx.material[material_index].emissive_texture_index;
+                if (texture_index != ~0) {
+                    mesh_impl->_model[dest_index].emissive_map_index = texture_index;
                 }
             }
             // Copy custom props
@@ -6417,10 +6439,12 @@ struct k3assimpMaterialTextureMapping {
     aiString normal_filepath;
     aiString roughness_filepath;
     aiString metalness_filepath;
+    aiString emissive_filepath;
     uint32_t diffuse_map_index;
     uint32_t normal_map_index;
     uint32_t roughness_map_index;
     uint32_t metalness_map_index;
+    uint32_t emissive_map_index;
 };
 
 void k3assimpMulByNodeXform(const aiNode* node, float* xform)
@@ -6507,6 +6531,7 @@ void k3traverseAssimpNode(const aiScene* scene, const aiNode* node, uint32_t par
                 mesh_impl->_model[mesh_impl->_num_models].normal_map_index = mat2tex[material_index].normal_map_index;
                 mesh_impl->_model[mesh_impl->_num_models].roughness_map_index = mat2tex[material_index].roughness_map_index;
                 mesh_impl->_model[mesh_impl->_num_models].metalness_map_index = mat2tex[material_index].metalness_map_index;
+                mesh_impl->_model[mesh_impl->_num_models].emissive_map_index = mat2tex[material_index].emissive_map_index;
                 mesh_impl->_model[mesh_impl->_num_models].visibility = 1.0f;
                 mesh_impl->_model[mesh_impl->_num_models].flags = 0x0;
                 aiColor3D color;
@@ -6835,8 +6860,57 @@ uint32_t findFileInMaterialList(aiString filepath, const k3assimpMaterialTexture
         if (mat2tex[j].normal_filepath == filepath) break;
         if (mat2tex[j].roughness_filepath == filepath) break;
         if (mat2tex[j].metalness_filepath == filepath) break;
+        if (mat2tex[j].emissive_filepath == filepath) break;
     }
     return (j == n) ? ~0x0 : j;
+}
+
+void addTextureToMesh(k3meshImpl* mesh_impl, k3assimpMaterialTextureMapping* mat2tex, const aiScene* scene, uint32_t i, aiTextureType tex_type)
+{
+    uint32_t texture_count = scene->mMaterials[i]->GetTextureCount(tex_type);
+    uint32_t j, t;
+    aiString filepath;
+    for (t = 0; t < texture_count; t++) {
+        if (scene->mMaterials[i]->GetTexture(tex_type, t, &filepath) == AI_SUCCESS) {
+            switch (tex_type) {
+            case aiTextureType_DIFFUSE: mat2tex[i].diffuse_filepath = filepath; break;
+            case aiTextureType_NORMALS: mat2tex[i].normal_filepath = filepath; break;
+            case aiTextureType_DIFFUSE_ROUGHNESS: mat2tex[i].roughness_filepath = filepath; break;
+            case aiTextureType_METALNESS: mat2tex[i].metalness_filepath = filepath; break;
+            case aiTextureType_EMISSIVE: mat2tex[i].emissive_filepath = filepath; break;
+            }
+            const aiTexture* embedded_texture = scene->GetEmbeddedTexture(filepath.C_Str());
+            if (embedded_texture) {
+                // get the index to embedded texture list
+                for (j = 0; j < scene->mNumTextures; j++) {
+                    if (embedded_texture == scene->mTextures[j]) {
+                        switch (tex_type) {
+                        case aiTextureType_DIFFUSE: mat2tex[i].diffuse_map_index = j; break;
+                        case aiTextureType_NORMALS: mat2tex[i].normal_map_index = j; break;
+                        case aiTextureType_DIFFUSE_ROUGHNESS: mat2tex[i].roughness_map_index = j; break;
+                        case aiTextureType_METALNESS: mat2tex[i].metalness_map_index = j; break;
+                        case aiTextureType_EMISSIVE: mat2tex[i].emissive_map_index = j; break;
+                        }
+                        break;
+                    }
+                }
+            } else {
+                // Check if we already loaded this texture
+                j = findFileInMaterialList(filepath, mat2tex, i);
+                if (j >= i) {
+                    // if we didn't find the texture, we need to add it to the list
+                    switch (tex_type) {
+                    case aiTextureType_DIFFUSE: mat2tex[i].diffuse_map_index = mesh_impl->_num_textures;
+                    case aiTextureType_NORMALS: mat2tex[i].normal_map_index = mesh_impl->_num_textures;
+                    case aiTextureType_DIFFUSE_ROUGHNESS: mat2tex[i].roughness_map_index = mesh_impl->_num_textures;
+                    case aiTextureType_METALNESS: mat2tex[i].metalness_map_index = mesh_impl->_num_textures;
+                    case aiTextureType_EMISSIVE: mat2tex[i].emissive_map_index = mesh_impl->_num_textures;
+                    }
+                    mesh_impl->_num_textures++;
+                }
+            }
+        }
+    }
 }
 
 K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
@@ -6870,110 +6944,18 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
     mesh_impl->_num_textures = scene->mNumTextures;
     k3assimpMaterialTextureMapping* mat2tex = NULL;
     if (scene->mNumMaterials) {
-        uint32_t texture_count;
-        aiString filepath;
         mat2tex = new k3assimpMaterialTextureMapping[scene->mNumMaterials];
         for (i = 0; i < scene->mNumMaterials; i++) {
             mat2tex[i].diffuse_map_index = ~0;
             mat2tex[i].normal_map_index = ~0;
             mat2tex[i].roughness_map_index = ~0;
             mat2tex[i].metalness_map_index = ~0;
-            texture_count = scene->mMaterials[i]->GetTextureCount(aiTextureType_DIFFUSE);
-            for (t = 0; t < texture_count; t++) {
-                if (scene->mMaterials[i]->GetTexture(aiTextureType_DIFFUSE, t, &filepath) == AI_SUCCESS) {
-                    mat2tex[i].diffuse_filepath = filepath;
-                    const aiTexture* embedded_texture = scene->GetEmbeddedTexture(filepath.C_Str());
-                    if (embedded_texture) {
-                        // get the index to embedded texture list
-                        for (j = 0; j < scene->mNumTextures; j++) {
-                            if (embedded_texture == scene->mTextures[j]) {
-                                mat2tex[i].diffuse_map_index = j;
-                                break;
-                            }
-                        }
-                    } else {
-                        // Check if we have already loaded this texture
-                        j = findFileInMaterialList(filepath, mat2tex, i);
-                        if (j >= i) {
-                            // if we didn't find the texture, we need add it to the list
-                            mat2tex[i].diffuse_map_index = mesh_impl->_num_textures;
-                            mesh_impl->_num_textures++;
-                        }
-                    }
-                }
-            }
-            texture_count = scene->mMaterials[i]->GetTextureCount(aiTextureType_NORMALS);
-            for (t = 0; t < texture_count; t++) {
-                if (scene->mMaterials[i]->GetTexture(aiTextureType_NORMALS, t, &filepath) == AI_SUCCESS) {
-                    mat2tex[i].normal_filepath = filepath;
-                    const aiTexture* embedded_texture = scene->GetEmbeddedTexture(filepath.C_Str());
-                    if (embedded_texture) {
-                        // get the index to embedded texture list
-                        for (j = 0; j < scene->mNumTextures; j++) {
-                            if (embedded_texture == scene->mTextures[j]) {
-                                mat2tex[i].normal_map_index = j;
-                                break;
-                            }
-                        }
-                    } else {
-                        // Check if we already loaded this texture
-                        j = findFileInMaterialList(filepath, mat2tex, i);
-                        if (j >= i) {
-                            // if we didn't fin the texture, we need to add it to the list
-                            mat2tex[i].normal_map_index = mesh_impl->_num_textures;
-                            mesh_impl->_num_textures++;
-                        }
-                    }
-                }
-            }
-            texture_count = scene->mMaterials[i]->GetTextureCount(aiTextureType_DIFFUSE_ROUGHNESS);
-            for (t = 0; t < texture_count; t++) {
-                if (scene->mMaterials[i]->GetTexture(aiTextureType_DIFFUSE_ROUGHNESS, t, &filepath) == AI_SUCCESS) {
-                    mat2tex[i].roughness_filepath = filepath;
-                    const aiTexture* embedded_texture = scene->GetEmbeddedTexture(filepath.C_Str());
-                    if (embedded_texture) {
-                        // get the index to embedded texture list
-                        for (j = 0; j < scene->mNumTextures; j++) {
-                            if (embedded_texture == scene->mTextures[j]) {
-                                mat2tex[i].roughness_map_index = j;
-                                break;
-                            }
-                        }
-                    } else {
-                        // Check if we already loaded this texture
-                        j = findFileInMaterialList(filepath, mat2tex, i);
-                        if (j >= i) {
-                            // if we didn't fin the texture, we need to add it to the list
-                            mat2tex[i].roughness_map_index = mesh_impl->_num_textures;
-                            mesh_impl->_num_textures++;
-                        }
-                    }
-                }
-            }
-            texture_count = scene->mMaterials[i]->GetTextureCount(aiTextureType_METALNESS);
-            for (t = 0; t < texture_count; t++) {
-                if (scene->mMaterials[i]->GetTexture(aiTextureType_METALNESS, t, &filepath) == AI_SUCCESS) {
-                    mat2tex[i].metalness_filepath = filepath;
-                    const aiTexture* embedded_texture = scene->GetEmbeddedTexture(filepath.C_Str());
-                    if (embedded_texture) {
-                        // get the index to embedded texture list
-                        for (j = 0; j < scene->mNumTextures; j++) {
-                            if (embedded_texture == scene->mTextures[j]) {
-                                mat2tex[i].metalness_map_index = j;
-                                break;
-                            }
-                        }
-                    } else {
-                        // Check if we already loaded this texture
-                        j = findFileInMaterialList(filepath, mat2tex, i);
-                        if (j >= i) {
-                            // if we didn't fin the texture, we need to add it to the list
-                            mat2tex[i].metalness_map_index = mesh_impl->_num_textures;
-                            mesh_impl->_num_textures++;
-                        }
-                    }
-                }
-            }
+            mat2tex[i].emissive_map_index = ~0;
+            addTextureToMesh(mesh_impl, mat2tex, scene, i, aiTextureType_DIFFUSE);
+            addTextureToMesh(mesh_impl, mat2tex, scene, i, aiTextureType_NORMALS);
+            addTextureToMesh(mesh_impl, mat2tex, scene, i, aiTextureType_DIFFUSE_ROUGHNESS);
+            addTextureToMesh(mesh_impl, mat2tex, scene, i, aiTextureType_METALNESS);
+            addTextureToMesh(mesh_impl, mat2tex, scene, i, aiTextureType_EMISSIVE);
         }
 
         if (mesh_impl->_num_textures) {
