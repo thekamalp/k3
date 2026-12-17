@@ -6827,6 +6827,18 @@ void k3traverseAssimpNode(const aiScene* scene, const aiNode* node, uint32_t par
     }
 }
 
+uint32_t findFileInMaterialList(aiString filepath, const k3assimpMaterialTextureMapping* mat2tex, uint32_t n)
+{
+    uint32_t j;
+    for (j = 0; j < n; j++) {
+        if (mat2tex[j].diffuse_filepath == filepath) break;
+        if (mat2tex[j].normal_filepath == filepath) break;
+        if (mat2tex[j].roughness_filepath == filepath) break;
+        if (mat2tex[j].metalness_filepath == filepath) break;
+    }
+    return (j == n) ? ~0x0 : j;
+}
+
 K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
 {
     const aiScene* scene = aiImportFile(desc->name,
@@ -6881,25 +6893,8 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
                         }
                     } else {
                         // Check if we have already loaded this texture
-                        for (j = 0; j < i; j++) {
-                            if (mat2tex[j].diffuse_filepath == filepath) {
-                                mat2tex[i].diffuse_map_index = mat2tex[j].diffuse_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].normal_filepath == filepath) {
-                                mat2tex[i].diffuse_map_index = mat2tex[j].normal_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].roughness_filepath == filepath) {
-                                mat2tex[i].diffuse_map_index = mat2tex[j].roughness_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].metalness_filepath == filepath) {
-                                mat2tex[i].diffuse_map_index = mat2tex[j].metalness_map_index;
-                                break;
-                            }
-                        }
-                        if (j == i) {
+                        j = findFileInMaterialList(filepath, mat2tex, i);
+                        if (j >= i) {
                             // if we didn't find the texture, we need add it to the list
                             mat2tex[i].diffuse_map_index = mesh_impl->_num_textures;
                             mesh_impl->_num_textures++;
@@ -6922,25 +6917,8 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
                         }
                     } else {
                         // Check if we already loaded this texture
-                        for (j = 0; j < i; j++) {
-                            if (mat2tex[j].diffuse_filepath == filepath) {
-                                mat2tex[i].normal_map_index = mat2tex[j].diffuse_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].normal_filepath == filepath) {
-                                mat2tex[i].normal_map_index = mat2tex[j].normal_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].roughness_filepath == filepath) {
-                                mat2tex[i].normal_map_index = mat2tex[j].roughness_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].metalness_filepath == filepath) {
-                                mat2tex[i].normal_map_index = mat2tex[j].metalness_map_index;
-                                break;
-                            }
-                        }
-                        if (j == i) {
+                        j = findFileInMaterialList(filepath, mat2tex, i);
+                        if (j >= i) {
                             // if we didn't fin the texture, we need to add it to the list
                             mat2tex[i].normal_map_index = mesh_impl->_num_textures;
                             mesh_impl->_num_textures++;
@@ -6963,25 +6941,8 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
                         }
                     } else {
                         // Check if we already loaded this texture
-                        for (j = 0; j < i; j++) {
-                            if (mat2tex[j].diffuse_filepath == filepath) {
-                                mat2tex[i].roughness_map_index = mat2tex[j].diffuse_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].normal_filepath == filepath) {
-                                mat2tex[i].roughness_map_index = mat2tex[j].normal_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].roughness_filepath == filepath) {
-                                mat2tex[i].roughness_map_index = mat2tex[j].roughness_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].metalness_filepath == filepath) {
-                                mat2tex[i].roughness_map_index = mat2tex[j].metalness_map_index;
-                                break;
-                            }
-                        }
-                        if (j == i) {
+                        j = findFileInMaterialList(filepath, mat2tex, i);
+                        if (j >= i) {
                             // if we didn't fin the texture, we need to add it to the list
                             mat2tex[i].roughness_map_index = mesh_impl->_num_textures;
                             mesh_impl->_num_textures++;
@@ -7004,25 +6965,8 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
                         }
                     } else {
                         // Check if we already loaded this texture
-                        for (j = 0; j < i; j++) {
-                            if (mat2tex[j].diffuse_filepath == filepath) {
-                                mat2tex[i].metalness_map_index = mat2tex[j].diffuse_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].normal_filepath == filepath) {
-                                mat2tex[i].metalness_map_index = mat2tex[j].normal_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].roughness_filepath == filepath) {
-                                mat2tex[i].metalness_map_index = mat2tex[j].roughness_map_index;
-                                break;
-                            }
-                            if (mat2tex[j].metalness_filepath == filepath) {
-                                mat2tex[i].metalness_map_index = mat2tex[j].metalness_map_index;
-                                break;
-                            }
-                        }
-                        if (j == i) {
+                        j = findFileInMaterialList(filepath, mat2tex, i);
+                        if (j >= i) {
                             // if we didn't fin the texture, we need to add it to the list
                             mat2tex[i].metalness_map_index = mesh_impl->_num_textures;
                             mesh_impl->_num_textures++;
