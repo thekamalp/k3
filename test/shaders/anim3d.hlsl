@@ -359,7 +359,8 @@ float4 ps_main(VS2PS i) : SV_Target
         color = float4(obj_prop[obj_id].diffuse_color, 1.0);
     }
     if (normal_texture_index != 0xffffffff) {
-        normal = normalize(2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xyz - 1.0);
+        normal.xy = 2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xy - 1.0;
+        normal.z = sqrt(1.0 - normal.x * normal.x - normal.y * normal.y);
     } else {
         normal = float3(0.0, 0.0, 1.0);
     }
@@ -757,7 +758,7 @@ float4 terrain_ps(VS2PS i) : SV_Target
     if (normal_texture_index != 0xffffffff)
     {
         normal.xy = 2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xy - 1.0;
-        normal.z = sqrt(1.0 - normal.x * normal.x - normal.y - normal.y);
+        normal.z = sqrt(1.0 - normal.x * normal.x - normal.y * normal.y);
     } else {
         normal = float3(0.0, 0.0, 1.0);
     }
