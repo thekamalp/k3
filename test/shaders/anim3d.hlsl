@@ -73,6 +73,7 @@ struct object_t {
     uint normal_map_index;
     uint roughness_map_index;
     uint metalness_map_index;
+    uint height_map_index;
     uint vert_start;
     uint bone_mat_start;
     uint bone_tex_index;
@@ -263,6 +264,51 @@ float gaSchlickGGX(float cosLi, float cosLo, float roughness)
     return gaSchlickG1(cosLi, k) * gaSchlickG1(cosLo, k);
 }
 
+struct ibl_t {
+    float3 albedo;
+    float3 normal;
+    float3 zenith;
+    float3 cam_dir;
+    float metalness;
+};
+
+float3 gen_ibl(ibl_t i)
+{
+    // Fresnel reflectance at normal incidence (for metals use albedo color)
+    float3 F0 = lerp(Fdielectric, i.albedo, i.metalness);
+
+    // Outgoing light direction (towards camera)
+    float3 Lo = i.cam_dir;
+    float cosLo = max(0.0, dot(i.normal, Lo));
+
+    // Ambient lighting (IBL)
+    float3 sky_color = float3(0.0, 0.125, 0.25);
+    float3 horizon_color = float3(0.25, 0.25, 0.25);
+    float3 ground_color = float3(0.25, 0.125, 0.0);
+    
+    // Compute the irradiance using 3 colors, for sky, ground and horizon
+    // we scale each based on the normal relatice to teh zenith
+    float sky_factor = max(0.0, dot(i.zenith, i.normal));
+    float ground_factor = max(0.0, dot(-i.zenith, i.normal));
+    float horizon_factor = 1.0 - sky_factor - ground_factor;
+    float3 irradiance = sky_factor * sky_color + horizon_factor * horizon_color + ground_factor * ground_color;
+
+    // Calculate Fresnel term for ambient lighting
+    float3 Fa = fresnelSchlick(F0, cosLo);
+    
+    // Get diffuse contribution factor (as wit direct lighting)
+    float3 kda = lerp(1.0 - Fa, 0.0, i.metalness);
+    
+    float3 diffuseIBL = kda * i.albedo * irradiance;
+    
+    // Gross simplification, since there is no environment map
+    float3 specularIBL = F0 * irradiance;
+    
+    float3 ambientLighting = diffuseIBL + specularIBL;
+    
+    return ambientLighting;
+}
+
 // Generates final lighting contribution for a given light
 float3 gen_pbr(pbr_t i)
 {
@@ -311,31 +357,14 @@ float3 gen_pbr(pbr_t i)
     // Total contribution for this light
     float3 directLigting = (diffuseBRDF + specularBRDF) * Lrad * cosLi;
     
-    // Ambient lighting (IBL)
-    float3 sky_color = float3(0.0, 0.125, 0.25);
-    float3 horizon_color = float3(0.25, 0.25, 0.25);
-    float3 ground_color = float3(0.25, 0.125, 0.0);
-    
-    // Compute the irradiance using 3 colors, for sky, ground and horizon
-    // we scale each based on the normal relatice to teh zenith
-    float sky_factor = max(0.0, dot(zenith, i.normal));
-    float ground_factor = max(0.0, dot(-zenith, i.normal));
-    float horizon_factor = 1.0 - sky_factor - ground_factor;
-    float3 irradiance = sky_factor * sky_color + horizon_factor * horizon_color + ground_factor * ground_color;
+    ibl_t ibl;
+    ibl.albedo = i.albedo;
+    ibl.cam_dir = i.cam_dir;
+    ibl.metalness = i.metalness;
+    ibl.normal = i.normal;
+    ibl.zenith = i.zenith;
+    float3 ambientLighting = gen_ibl(ibl);
 
-    // Calculate Fresnel term for ambient lighting
-    float3 Fa = fresnelSchlick(F0, cosLo);
-    
-    // Get diffuse contribution factor (as wit direct lighting)
-    float3 kda = lerp(1.0 - Fa, 0.0, i.metalness);
-    
-    float3 diffuseIBL = kda * i.albedo * irradiance;
-    
-    // Gross simplification, since there is no environment map
-    float3 specularIBL = F0 * irradiance;
-    
-    float3 ambientLighting = diffuseIBL + specularIBL;
-    
     return directLigting + ambientLighting;
 }
 
@@ -774,6 +803,291 @@ float4 terrain_ps(VS2PS i) : SV_Target
     p.zenith = zenith;
     color.rgb = gen_pbr(p);
     color.a = 1.0;
+
+    return color;
+}
+
+VS2PS vs_fur(VS_IN i)
+{
+    // Get the vertex position in model space
+    float3 model_vert_pos = i.pos;
+    // if there is skinning, transform by each of the bones
+    if (i.bone_weight[0] >= 0.1) {
+        float3 accum_vert_pos = float3(0.0, 0.0, 0.0);
+        uint b;
+        for (b = 0; b < 4; b += 1) {
+            float4x4 bone_mat = bone[obj_prop[obj_id].bone_mat_start + i.bone_id[b]].bone_mat;
+            accum_vert_pos += i.bone_weight[b] * mul(bone_mat, float4(model_vert_pos, 1.0)).xyz;
+        }
+        model_vert_pos = accum_vert_pos;
+    }
+
+    // offset the vertex by a small amount in the direction of the normal
+    float height_scale = 0.01;
+    model_vert_pos += height_scale * i.norm.xyz;
+
+    // transform to world space
+    float3 world_vert_pos = mul(obj_prop[obj_id].world, float4(model_vert_pos, 1.0)).xyz;
+
+    // Compute the light and camera directions in world space
+    float3 world_light_pos = light[0].position;
+    float3 world_light_dir;
+    if (light[0].light_type == LIGHT_TYPE_DIRECTIONAL) {
+        world_light_dir = world_light_pos;
+    } else {
+        world_light_dir = world_light_pos - world_vert_pos;
+    }
+    world_light_dir = normalize(world_light_dir);
+    
+    // For the camera, get the position as a homogenuous coordinate, and do w divide to get to world space
+    float4 homog_cam_pos = mul(ivp, float4(0.0, 0.0, 1.0, 0.0));
+    float3 world_cam_pos = homog_cam_pos.xyz / homog_cam_pos.w;
+    float3 world_cam_dir = normalize(world_cam_pos - world_vert_pos);
+    
+    // The zenith points in +z axis in world space
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+    
+    // Transform model space
+    float4x4 iworld = obj_prop[obj_id].iworld;
+    float3 model_light_dir = mul(iworld, float4(world_light_dir, 0.0)).xyz;
+    float3 model_cam_dir = mul(iworld, float4(world_cam_dir, 0.0)).xyz;
+    float3 model_zenith_dir = mul(iworld, float4(world_zenith_dir, 0.0)).xyz;
+    
+    // if there is skinning, transform light/camera/zenith by inverse of each bone
+    if (i.bone_weight[0] >= 0.1) {
+        float3 accum_light_dir = float3(0.0, 0.0, 0.0);
+        float3 accum_cam_dir = float3(0.0, 0.0, 0.0);
+        float3 accum_zenith_dir = float3(0.0, 0.0, 0.0);
+        uint b;
+        for (b = 0; b < 4; b += 1) {
+            float4x4 ibone_mat = bone[obj_prop[obj_id].bone_mat_start + i.bone_id[b]].ibone_mat;
+            accum_light_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_light_dir, 0.0)).xyz;
+            accum_cam_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_cam_dir, 0.0)).xyz;
+            accum_zenith_dir += i.bone_weight[b] * mul(ibone_mat, float4(model_zenith_dir, 0.0)).xyz;
+        }
+        model_light_dir = accum_light_dir;
+        model_cam_dir = accum_cam_dir;
+        model_zenith_dir = accum_zenith_dir;
+    }
+    
+    // Generate the outputs
+    VS2PS o;
+    // Multiply the vertex by view-proojection matrix
+    o.pos = mul(vp, float4(world_vert_pos, 1.0));
+    
+    // Create tangent space matrix
+    float3 normal = i.norm.xyz;
+    float3 tangent = i.tang.yzw;
+    float3 bitangent = cross(tangent, normal);
+    float3x3 tan_mat = float3x3(tangent, bitangent, normal);
+    
+    // Transform light and camera directions to tangent space
+    o.light = mul(tan_mat, model_light_dir);
+    o.cam = mul(tan_mat, model_cam_dir);
+    o.zenith = mul(tan_mat, model_zenith_dir);
+    o.texcoord = float2(i.norm.w, i.tang.x);
+    return o;
+}
+
+float3 ParallaxOcclusionMapping(float3 texcoord, float3 cam_dir, uint heightmap_texture_index)
+{
+    // Adaptive layer count, which increases at steep/grazing angles
+    float min_layers = 16.0;
+    float max_layers = 32.0;
+    float cam_z = abs(dot(float3(0.0, 0.0, 1.0), cam_dir));
+    float num_layers = lerp(max_layers, min_layers, cam_z);
+    float discard_threshold = lerp(0.6, 0.8, cam_z);
+    float layer_depth = discard_threshold / num_layers;
+    float cur_layer = 0.0;
+    
+    // calculate uv offset per layer
+    float height_scale = 0.01;
+    float2 P = cam_dir.xy / cam_dir.z * height_scale;
+    float2 delta_tex_coord = P / num_layers;
+    
+    //float2 delta_tex_coord = float2(1.0 / 2048.0, 1.0 / 2048.0);
+    //float height_scale = 0.01;
+    //float2 P = (cam_dir.xy / cam_dir.z * height_scale) / delta_tex_coord;
+    //float num_layers = clamp(sqrt(dot(P, P)), 2.0, 16.0);
+    //
+    //float layer_depth = 0.8 / num_layers;
+    //float cur_layer = 0.0;
+    
+    float3 cur_tex_coord = texcoord;
+    // invert height map so 0.0 is highest point, 1.0 is lowest
+    float prev_depth = 1.0;
+    float cur_depth = 1.0 - texture_set[heightmap_texture_index].Sample(sampleLinear, cur_tex_coord).x;
+    
+    // Ray march through the height layeers until we hit the surface
+    [loop]
+    while (cur_layer < cur_depth) {
+        cur_tex_coord.xy -= delta_tex_coord;
+        // TODO: need to fix the mipmap level if mipmapping is enabled
+        prev_depth = cur_depth;
+        cur_depth = 1.0 - texture_set[heightmap_texture_index].Sample(sampleLinear, cur_tex_coord).x;
+        cur_layer += layer_depth;
+        if (cur_layer >= discard_threshold) {
+            discard;
+        }
+    }
+    
+    // compute the previous texture coordinates
+    float2 prev_tex_coord = cur_tex_coord.xy + delta_tex_coord;
+    
+    cur_depth = cur_depth - cur_layer;
+    prev_depth = prev_depth - cur_layer + layer_depth;
+    
+    // interpolate between the previous and current depth to get an exact intersection point
+    float weight = cur_depth / (cur_depth - prev_depth);
+    cur_tex_coord.xy = prev_tex_coord * weight + cur_tex_coord.xy * (1.0 - weight);
+    cur_tex_coord.z = cur_layer;
+    
+    return cur_tex_coord;
+}
+
+struct fur_t {
+    float3 albedo;
+    float3 normal;     // Surface normal
+    float3 tangent;    // Strand direction normalized
+    float height;      // Strand height normalized to 0.0 (root) to 10 (tip)
+    float shift_noise; // per-strand random noise
+    float3 cam_dir;
+    float3 light_dir;
+    float3 light_color;
+    float3 zenith;
+};
+
+float3 shift_tangent(float3 T, float3 N, float shift)
+{
+    return normalize(T + shift * N);
+}
+
+// Kajiya-Kay Anisotropic Specular
+float strand_specular(float3 T, float3 V, float3 L, float exponent)
+{
+    float3 H = normalize(L + V);
+    float TdotH = dot(T, H);
+    float sinTH = sqrt(max(0.0, 1.0 - TdotH * TdotH));
+    float dir_attten = smoothstep(-1.0, 0.0, TdotH);
+    return dir_attten * pow(sinTH, exponent);
+}
+
+float3 gen_fur(fur_t i)
+{
+    float3 scale_albedo = max(0.0, dot(i.light_dir, i.normal)) * i.albedo;
+
+    // Wrapped Macro diffuse (prevents harsh black terminator lines
+    float wrap_diffuse = saturate((dot(i.normal, i.light_dir) + 0.5) / 1.5);
+    
+    // Blend macro normal diffuse with Kajiya-Kay strand diffuse
+    float TdotL = dot(i.tangent, i.light_dir);
+    float sinTL = sqrt(max(0.0, 1.0 - TdotL * TdotL));
+    float3 diffuse = scale_albedo * lerp(wrap_diffuse, sinTL, 0.35);
+    
+    // Dual sihfted specular highlights (Marschner style)
+    float3 t1 = shift_tangent(i.tangent, i.normal, -0.15 + i.shift_noise * 0.1);
+    float3 t2 = shift_tangent(i.tangent, i.normal,  0.15 + i.shift_noise * 0.1);
+    
+    // TODO: the tangent vector is really pointing up...for this reason, I need to negate light or cam dir
+    float spec1 = strand_specular(t1, i.cam_dir, -i.light_dir, 64.0) * 0.4;              // Sharp primary (white)
+    float3 spec2 = strand_specular(t2, i.cam_dir, -i.light_dir, 16.0) * 0.3 * i.albedo; // Broad seconary (tinted)
+    float3 specular = (spec1 + spec2) * i.height;  // mask specular near roots
+    
+    // subsurface scattering/ back light
+    float back_light = pow(saturate(dot(i.cam_dir, -i.light_dir)), 3.0);
+    float back_light_vis = (dot(i.cam_dir, i.normal) < 0.125) ? 1.0 : 0.0;
+    float3 transmission = i.albedo * back_light * back_light_vis * i.height;
+    
+    // rot-to-tip self shadowing ((AO)
+    float ao = lerp(0.75, 1.0, i.height);
+    
+    // Combine
+    float3 direct_light = (diffuse + specular + transmission) * i.light_color;
+
+    ibl_t ibl;
+    ibl.albedo = i.albedo;
+    ibl.cam_dir = i.cam_dir;
+    ibl.metalness = 0.0;
+    ibl.normal = i.normal;
+    ibl.zenith = i.zenith;
+    float3 indirect_light = gen_ibl(ibl);
+    
+    return (direct_light + indirect_light) * ao;
+
+}
+
+float4 ps_fur(VS2PS i) : SV_Target
+{
+    float3 uv = float3(i.texcoord, 0.0);
+    float3 light_dir = normalize(i.light.xyz);
+    float3 cam_dir = normalize(i.cam.xyz);
+    float3 zenith = normalize(i.zenith.xyz);
+
+    float3 normal;
+    float4 color;
+    float roughness = obj_prop[obj_id].roughness_factor;
+    float metalness = obj_prop[obj_id].metalness_factor;
+    uint diffuse_texture_index = obj_prop[obj_id].diffuse_map_index;
+    uint normal_texture_index = obj_prop[obj_id].normal_map_index;
+    uint roughness_texture_index = obj_prop[obj_id].roughness_map_index;
+    uint metalness_texture_index = obj_prop[obj_id].metalness_map_index;
+    if (diffuse_texture_index != 0xffffffff) {
+        color = texture_set[diffuse_texture_index].Sample(sampleLinear, uv);
+    } else {
+        color = float4(obj_prop[obj_id].diffuse_color, 1.0);
+    }
+    if (normal_texture_index != 0xffffffff) {
+        normal.xy = 2.0 * texture_set[normal_texture_index].Sample(sampleLinear, uv).xy - 1.0;
+        normal.z = sqrt(1.0 - normal.x * normal.x - normal.y * normal.y);
+    } else {
+        normal = float3(0.0, 0.0, 1.0);
+    }
+    if (roughness_texture_index != 0xffffffff && roughness_texture_index == metalness_texture_index) {
+        // This is in ORM (Occlusion, Roughness, Metalness) format
+        float3 occ_metal_rough = texture_set[roughness_texture_index].Sample(sampleLinear, uv).xyz;
+        roughness *= occ_metal_rough.y;
+        metalness *= occ_metal_rough.z;
+    } else {
+        if (roughness_texture_index != 0xffffffff) {
+            roughness *= texture_set[roughness_texture_index].Sample(sampleLinear, uv).x;
+        }
+        if (metalness_texture_index != 0xffffffff) {
+            metalness *= texture_set[metalness_texture_index].Sample(sampleLinear, uv).x;
+        }
+    }
+    
+    if (obj_prop[obj_id].height_map_index != 0xffffffff) {
+        uv = ParallaxOcclusionMapping(uv, cam_dir, obj_prop[obj_id].height_map_index);
+    }
+    
+    float2x2 rot2x2 = float2x2(normalize(ddx(uv.xy)), normalize(ddy(uv.xy)));
+    
+    fur_t fur;
+    fur.albedo = color.xyz;
+    fur.cam_dir = cam_dir;
+    fur.height = 1.0 - uv.z;
+    fur.light_color = light[0].color;;
+    fur.light_dir = light_dir;
+    fur.normal = normal;
+    fur.shift_noise = 0.15;
+    fur.tangent = float3(0.0, 0.0, 1.0);
+    fur.zenith = zenith;
+    color.xyz = gen_fur(fur);
+    color.w = 1.0;
+    
+    //float color_scale = lerp(1.5, 0.9, uv.z);
+    //
+    //pbr_t p;
+    //p.albedo = color.xyz;
+    //p.cam_dir = cam_dir;
+    //p.light_color = light[0].color;
+    //p.light_dir = light_dir;
+    //p.metalness = metalness;
+    //p.normal = normal;
+    //p.roughness = roughness;
+    //p.zenith = zenith;
+    //color.rgb = color_scale * gen_pbr(p);
+    //color.a = uv.z;
 
     return color;
 }

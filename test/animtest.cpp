@@ -19,6 +19,7 @@ struct obj_prop_t {
     uint32_t normal_map_index;
     uint32_t roughness_map_index;
     uint32_t metalness_map_index;
+    uint32_t height_map_index;
     uint32_t vert_start;
     uint32_t bone_mat_start;
     uint32_t bone_tex_index;
@@ -69,6 +70,8 @@ private:
     k3surf terrain_diffuse_map;
     k3surf terrain_normal_map;
     k3surf terrain_rotate_map;
+
+    k3gfxState fur_state;
 
     k3uploadBuffer cb_camera_upload[NUM_VERSIONS];
     k3buffer cb_camera[NUM_VERSIONS];
@@ -386,6 +389,19 @@ void App::Setup()
     state_desc.msaa_samples = 1;
     raster_state = gfx->CreateGfxState(&state_desc);
 
+    vs = gfx->CreateShaderFromCompiledFile("fur_vs.cso");
+    ps = gfx->CreateShaderFromCompiledFile("fur_ps.cso");
+    state_desc.vertex_shader = vs;
+    state_desc.pixel_shader = ps;
+    state_desc.blend_state.blend_op[0].blend_enable = false;
+    state_desc.blend_state.blend_op[0].src_blend = k3blend::SRC_ALPHA;
+    state_desc.blend_state.blend_op[0].dst_blend = k3blend::INV_SRC_ALPHA;
+    state_desc.blend_state.blend_op[0].alpha_src_blend = k3blend::SRC_ALPHA;
+    state_desc.blend_state.blend_op[0].alpha_dst_blend = k3blend::INV_SRC_ALPHA;
+    state_desc.blend_state.blend_op[0].blend_op = k3blendOp::ADD;
+    state_desc.blend_state.blend_op[0].alpha_blend_op = k3blendOp::ADD;
+    fur_state = gfx->CreateGfxState(&state_desc);
+
 #ifdef EXEC_INDIRECT
     k3indirectArgDesc indirect_arg_desc[2];
     indirect_arg_desc[0].arg_type = k3indirectArgType::CONSTANT;
@@ -459,6 +475,7 @@ void App::Setup()
     state_desc.vertex_shader = vs;
     state_desc.pixel_shader = ps;
     state_desc.shader_binding = raster_binding;
+    state_desc.blend_state.blend_op[0].blend_enable = false;
     terrain_state = gfx->CreateGfxState(&state_desc);
 
     k3computeStateDesc cs_state_desc = { 0 };
@@ -677,6 +694,7 @@ void App::UpdateResources(uint32_t v)
         obj_data[i].normal_map_index = scene->getNormalMapIndex(i);
         obj_data[i].roughness_map_index = scene->getRoughnessMapIndex(i);
         obj_data[i].metalness_map_index = scene->getMetalnessMapIndex(i);
+        obj_data[i].height_map_index = scene->getEmissiveMapIndex(i);
         obj_data[i].vert_start = scene->getStartVert(i);
         obj_data[i].bone_mat_start = bone_mat_start;
         obj_data[i].bone_start = scene->getAnimObjOffset(anim_start + anim);
@@ -908,6 +926,27 @@ void App::Display()
     cmd_buf->SetShaderView(1, terrain_diffuse_map);
     cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
     cmd_buf->Draw(6 * TERRAIN_RES_X * TERRAIN_RES_Y);
+
+    cmd_buf->SetGfxState(fur_state);
+    cmd_buf->SetIndexBuffer(index_buf);
+    cmd_buf->SetVertexBuffer(0, scene->getVertexBuffer());
+    cmd_buf->SetVertexBuffer(1, scene->getAttribBuffer());
+    cmd_buf->SetVertexBuffer(2, scene->getSkinBuffer());
+    cmd_buf->SetConstantBuffer(0, cb_camera[v]);
+    cmd_buf->SetShaderView(1, scene->getTexture(0));
+    cmd_buf->SetConstantBuffer(2, cb_obj[v]);
+    cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
+    uint32_t i;
+    for (i = 0; i < scene->getNumObjects(); i++) {
+        if (scene->getVisibility(i) > 0.5f && scene->getEmissiveMapIndex(i) != 0xffffffff) {
+            cmd_buf->SetConstant(3, i);
+            if (index_buf != NULL) {
+                cmd_buf->Draw(3 * scene->getNumPrims(i), scene->getStartVert(i), 1, 0, 3 * scene->getStartPrim(i));
+            } else {
+                cmd_buf->Draw(3 * scene->getNumPrims(i), 3 * scene->getStartPrim(i));
+            }
+        }
+    }
 
     cmd_buf->TransitionResource(back_buffer_resource, k3resourceState::COMMON);
     cmd_buf->Close();
