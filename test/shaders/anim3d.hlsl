@@ -8,8 +8,17 @@ struct VS_IN {
     float4 bone_weight : BLENDWEIGHT;
 };
 
-struct TERRAIN_VS_IN
-{
+struct SKY_VS_IN {
+    float2 pos : POSITION;
+    float2 texcoord : TEXCOORD0;
+};
+
+struct SKY_VS2PS {
+    float4 pos : SV_POSITION;
+    float3 view_coord : TEXCOORD0;
+};
+
+struct TERRAIN_VS_IN {
     float3 pos : POSITION;
     float4 norm : NORMAL;
     float4 tang : TANGENT;
@@ -57,6 +66,8 @@ cbuffer camera : register(b0)
 {
     row_major float4x4 ivp;
     row_major float4x4 vp;
+    float3 view_zenith;
+    uint sky_map_index;
 }
 
 SamplerState sampleLinear : register(s0);
@@ -269,6 +280,7 @@ struct ibl_t {
     float3 normal;
     float3 zenith;
     float3 cam_dir;
+    float3 light_dir;
     float metalness;
 };
 
@@ -282,16 +294,37 @@ float3 gen_ibl(ibl_t i)
     float cosLo = max(0.0, dot(i.normal, Lo));
 
     // Ambient lighting (IBL)
-    float3 sky_color = float3(0.0, 0.125, 0.25);
-    float3 horizon_color = float3(0.25, 0.25, 0.25);
-    float3 ground_color = float3(0.25, 0.125, 0.0);
+    //float3 sky_color = float3(0.0, 0.125, 0.25);
+    //float3 horizon_color = float3(0.25, 0.25, 0.25);
+    //float3 ground_color = float3(0.25, 0.125, 0.0);
+    //
+    //// Compute the irradiance using 3 colors, for sky, ground and horizon
+    //// we scale each based on the normal relatice to teh zenith
+    //float sky_factor = max(0.0, dot(i.zenith, i.normal));
+    //float ground_factor = max(0.0, dot(-i.zenith, i.normal));
+    //float horizon_factor = 1.0 - sky_factor - ground_factor;
+    //float3 irradiance = sky_factor * sky_color + horizon_factor * horizon_color + ground_factor * ground_color;
     
-    // Compute the irradiance using 3 colors, for sky, ground and horizon
-    // we scale each based on the normal relatice to teh zenith
-    float sky_factor = max(0.0, dot(i.zenith, i.normal));
-    float ground_factor = max(0.0, dot(-i.zenith, i.normal));
-    float horizon_factor = 1.0 - sky_factor - ground_factor;
-    float3 irradiance = sky_factor * sky_color + horizon_factor * horizon_color + ground_factor * ground_color;
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+    float3 world_light_dir = light[0].position; // This should be the sun, which is a directional light
+    float hcoord = 0.5 * dot(world_light_dir, world_zenith_dir) + 0.5;
+
+    float hoffset = dot(i.light_dir, i.cam_dir);
+    hoffset = 0.05 * (hoffset - 1.0);
+    
+    float3 sky_coord;
+    sky_coord.x = hcoord + hoffset;
+    sky_coord.y = max(0.0, 1.0 - dot(i.normal, i.zenith));
+    sky_coord.z = 0.0;
+    float sky_intensity = max(0.25, min(0.75, 4.0 * dot(-i.zenith, i.light_dir)));
+    float3 sky_color = sky_intensity * texture_set[sky_map_index].Sample(sampleLinear, sky_coord).xyz;
+    float3 ground_color = float3(0.5, 0.25, 0.0);
+    
+    float ground_intensity = max(0.5, dot(i.zenith, i.light_dir));
+    float ground_factor = ground_intensity * max(0.0, dot(-i.zenith, i.normal));
+    float sky_factor = 1.0 - ground_factor;
+    
+    float3 irradiance = sky_factor * sky_color + ground_factor * ground_color;
 
     // Calculate Fresnel term for ambient lighting
     float3 Fa = fresnelSchlick(F0, cosLo);
@@ -363,6 +396,7 @@ float3 gen_pbr(pbr_t i)
     ibl.metalness = i.metalness;
     ibl.normal = i.normal;
     ibl.zenith = i.zenith;
+    ibl.light_dir = i.light_dir;
     float3 ambientLighting = gen_ibl(ibl);
 
     return directLigting + ambientLighting;
@@ -705,6 +739,56 @@ void cs_main(uint3 dispatch_id : SV_DispatchThreadID)
     }
 }
 
+SKY_VS2PS sky_vs(SKY_VS_IN i)
+{
+    SKY_VS2PS o;
+    o.pos = float4(i.pos, 0.0, 1.0);
+    o.view_coord.xy = i.texcoord.xy;
+    
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+    float3 world_light_dir = light[0].position;  // This should be the sun, which is a directional light
+    o.view_coord.z = 0.5 * dot(world_light_dir, world_zenith_dir) + 0.5;
+    return o;
+}
+
+float4 sky_ps(SKY_VS2PS i) : SV_TARGET
+{
+    //float3 view_dir = normalize(float3(i.view_coord.xy, -1.0));
+    float4 clip_view_pos = float4(i.view_coord.xy, 1.0, 1.0);
+    float4 homog_view_pos = mul(ivp, clip_view_pos);
+    float3 world_view_pos = homog_view_pos.xyz / homog_view_pos.w;
+    
+    float4 homog_cam_pos = mul(ivp, float4(0.0, 0.0, 1.0, 0.0));
+    float3 world_cam_pos = homog_cam_pos.xyz / homog_cam_pos.w;
+    
+    float3 world_cam_dir = normalize(world_view_pos - world_cam_pos);
+    float3 world_zenith_dir = float3(0.0, 0.0, 1.0);
+    
+    float hcoord = i.view_coord.z;
+
+    float3 world_light_dir = light[0].position; // This should be the sun, which is a directional light
+    float hoffset = dot(world_light_dir, world_cam_dir);
+    hoffset = 0.05 * (1.0 - hcoord) * (1.0 - hcoord) * (hoffset - 1.0);
+    
+    float4 color;
+    // The true sun radius (~0.27 degrees) generally looks too small for most usable projections
+    // Use a styleized radius that is larger
+    //float sun_size = 0.999989;  // true sun size, roughly 0.27 degrees radius
+    float sun_size = 0.99985; // styleized sun, 1 degrees radius
+    if (dot(world_cam_dir, world_light_dir) > sun_size) {
+        color = float4(light[0].color, 1.0);
+    } else {
+        float3 texcoord;
+        texcoord.x = hcoord + hoffset;
+        texcoord.y = 1.0 - dot(world_cam_dir, world_zenith_dir);
+        texcoord.z = 0.0;
+    
+        color = texture_set[sky_map_index].Sample(sampleLinear, texcoord);
+    }
+
+    return color;
+}
+
 VS2PS terrain_vs(TERRAIN_VS_IN i)
 {
     // Get the vertex position in model space
@@ -1010,6 +1094,7 @@ float3 gen_fur(fur_t i)
     ibl.metalness = 0.0;
     ibl.normal = i.normal;
     ibl.zenith = i.zenith;
+    ibl.light_dir = i.light_dir;
     float3 indirect_light = gen_ibl(ibl);
     
     return (direct_light + indirect_light) * ao;

@@ -9,6 +9,13 @@
 
 static const uint32_t OBJ_FLAG_VISIBLE = 0x00000001;
 
+struct camera_t {
+    float ivp[16];
+    float vp[16];
+    float view_zenith[3];
+    uint32_t sky_map_index;
+};
+
 struct obj_prop_t {
     float world[16];
     float iworld[16];
@@ -50,8 +57,57 @@ class App
 {
 private:
     static const uint32_t NUM_VERSIONS = 4;
-    static const uint32_t TERRAIN_RES_X = 16;
-    static const uint32_t TERRAIN_RES_Y = 16;
+    static const uint32_t TERRAIN_RES_X = 64;
+    static const uint32_t TERRAIN_RES_Y = 64;
+
+    static constexpr float PROJ_ANGLE = 40.0f;
+
+    // AI generated parameters - appears too orange, at too low angles
+    //static const uint32_t NUM_SUN_COLORS = 7;
+    //static constexpr float SUN_COLOR[NUM_SUN_COLORS][3] = {
+    //    { 1.0f, 0.5411f, 0.1686f },   // 0 deg
+    //    { 1.0f, 0.6824f, 0.3843f },   // 5 deg
+    //    { 1.0f, 0.7686f, 0.5373f },   // 10 deg
+    //    { 1.0f, 0.8314f, 0.6588f },   // 20 deg
+    //    { 1.0f, 0.8784f, 0.7608f },   // 30 deg
+    //    { 1.0f, 0.9255f, 0.8549f },   // 45 deg
+    //    { 1.0f, 0.9608f, 0.9333f }    // 90 deg
+    //};
+    //
+    //static constexpr float SUN_COLOR_SIN_ATTITUDE[NUM_SUN_COLORS] = {
+    //    0.0f,       // sin 0 deg
+    //    0.0872f,    // sin 5 deg
+    //    0.1736f,    // sin 10 deg
+    //    0.3420f,    // sin 20 deg
+    //    0.5,        // sin 30 deg
+    //    0.7071f,    // sin 45 deg
+    //    1.0         // sin 90 deg
+    //};
+
+    static const uint32_t NUM_SUN_COLORS = 9;
+    static constexpr float SUN_COLOR[NUM_SUN_COLORS][3] = {
+        { 0.0f, 0.0000f, 0.0000f },   // -5 deg
+        { 1.0f, 0.2500f, 0.1250f },   // -1 deg
+        { 1.0f, 0.2500f, 0.1250f },   // 0 deg
+        { 1.0f, 0.5000f, 0.3750f },   // 5 deg
+        { 1.0f, 0.7500f, 0.6667f },   // 10 deg
+        { 1.0f, 0.8725f, 0.7500f },   // 20 deg
+        { 1.0f, 0.9875f, 0.9625f },   // 30 deg
+        { 1.0f, 1.0000f, 1.0000f },   // 45 deg
+        { 1.0f, 1.0000f, 1.0000f }    // 90 deg
+    };
+    
+    static constexpr float SUN_COLOR_SIN_ATTITUDE[NUM_SUN_COLORS] = {
+        -0.0872f,   // sin -5 deg
+        -0.0175f,   // sin -1 deg
+        0.0f,       // sin 0 deg
+        0.0872f,    // sin 5 deg
+        0.1736f,    // sin 10 deg
+        0.3420f,    // sin 20 deg
+        0.5,        // sin 30 deg
+        0.7071f,    // sin 45 deg
+        1.0         // sin 90 deg
+    };
 
     k3win win;
     k3gfx gfx;
@@ -64,6 +120,10 @@ private:
     k3computeState compute_bones;
     k3mesh scene;
 
+    k3buffer sky_vb;
+    k3surf sky_color_map;
+    k3gfxState sky_state;
+
     k3buffer terrain_ib;
     k3buffer terrain_vb;
     k3gfxState terrain_state;
@@ -75,6 +135,8 @@ private:
 
     k3uploadBuffer cb_camera_upload[NUM_VERSIONS];
     k3buffer cb_camera[NUM_VERSIONS];
+    k3uploadBuffer cb_light_upload[NUM_VERSIONS];
+    k3buffer cb_light[NUM_VERSIONS];
     k3uploadBuffer cb_obj_upload[NUM_VERSIONS];
     k3buffer cb_obj[NUM_VERSIONS];
 #ifdef GPU_ANIMATION
@@ -102,6 +164,9 @@ private:
     float eye_distance;
     float eye_rotation_angle;
     float eye_attitude_angle;
+
+    float light_rotation_angle;
+    float light_attitude_angle;
 
     uint32_t last_mouse_x, last_mouse_y;
     uint32_t mouse_button;
@@ -184,9 +249,11 @@ void App::Setup()
     scene->uploadBuffers(&mupDesc);
     view_index = mupDesc.view_index;
 
+    k3uploadImage sky_color_upload = gfx->CreateUploadImage();
     k3uploadImage terrain_diffuse_upload = gfx->CreateUploadImage();
     k3uploadImage terrain_normal_upload = gfx->CreateUploadImage();
     k3uploadImage terrain_rotate_upload = gfx->CreateUploadImage();
+    k3imageObj::LoadFromFile(sky_color_upload, "skycolor.png");
     k3imageObj::LoadFromFile(terrain_diffuse_upload, "brown_mud_leaves_01_diff_1k.dds");
     k3imageObj::LoadFromFile(terrain_normal_upload, "brown_mud_leaves_01_nor_gl_1k.dds");
     k3imageObj::LoadFromFile(terrain_rotate_upload, "voronoi.dds");
@@ -219,16 +286,28 @@ void App::Setup()
     eye_distance = 3.0f;
     eye_rotation_angle = 45.0f;
     eye_attitude_angle = 45.0f;
+    light_rotation_angle = 45.0f;
+    light_attitude_angle = 0.0f;
     fence = gfx->CreateFence();
 
     k3bufferDesc bdesc = { 0 };
     for (i = 0; i < NUM_VERSIONS; i++) {
         cb_camera_upload[i] = gfx->CreateUploadBuffer();
-        cb_camera_upload[i]->MapForWrite(32 * sizeof(float));  // preallocate space
+        cb_camera_upload[i]->MapForWrite(sizeof(camera_t));  // preallocate space
         cb_camera_upload[i]->Unmap();
         bdesc.view_index = view_index++;
-        bdesc.size = 32 * sizeof(float);
+        bdesc.size = sizeof(camera_t);
         cb_camera[i] = gfx->CreateBuffer(&bdesc);
+    }
+    for (i = 0; i < NUM_VERSIONS; i++) {
+        cb_light_upload[i] = gfx->CreateUploadBuffer();
+        cb_light_upload[i]->MapForWrite(sizeof(k3lightBufferData));  // preallocate space
+        cb_light_upload[i]->Unmap();
+        bdesc.view_index = view_index++;
+        bdesc.size = sizeof(k3lightBufferData);
+        bdesc.shader_resource = true;
+        bdesc.stride = sizeof(k3lightBufferData);
+        cb_light[i] = gfx->CreateBuffer(&bdesc);
     }
     uint32_t num_objects = scene->getNumObjects();
     for (i = 0; i < NUM_VERSIONS; i++) {
@@ -321,8 +400,8 @@ void App::Setup()
     k3samplerDesc sdesc = { 0 };
     sdesc.filter = k3texFilter::ANISOTROPIC;
     sdesc.max_anisotropy = 16;
-    sdesc.addr_u = k3texAddr::WRAP;
-    sdesc.addr_v = k3texAddr::WRAP;
+    sdesc.addr_u = k3texAddr::MIRROR;
+    sdesc.addr_v = k3texAddr::MIRROR;
     sdesc.addr_w = k3texAddr::CLAMP;
     sdesc.max_lod = 16.0f;
     k3shaderBinding raster_binding = gfx->CreateShaderBinding(6, bind_params, 1, &sdesc);
@@ -380,7 +459,7 @@ void App::Setup()
     state_desc.rast_state.front_counter_clockwise = true;
     state_desc.depth_state.depth_enable = true;
     state_desc.depth_state.depth_write_enable = true;
-    state_desc.depth_state.depth_test = k3testFunc::GREATER;
+    state_desc.depth_state.depth_test = k3testFunc::GREATER_EQUAL;
     state_desc.blend_state.blend_op[0].rt_write_mask = 0xf;
     state_desc.prim_type = k3primType::TRIANGLE;
     state_desc.num_render_targets = 1;
@@ -445,6 +524,29 @@ void App::Setup()
 #endif
 #endif
 
+    vs = gfx->CreateShaderFromCompiledFile("sky_vs.cso");
+    ps = gfx->CreateShaderFromCompiledFile("sky_ps.cso");
+    elem[0].name = "POSITION";
+    elem[0].index = 0;
+    elem[0].format = k3fmt::RG32_FLOAT;
+    elem[0].slot = 0;
+    elem[0].offset = 0;
+    elem[0].in_type = k3inputType::VERTEX;
+    elem[0].instance_step = 0;
+    elem[1].name = "TEXCOORD";
+    elem[1].index = 0;
+    elem[1].format = k3fmt::RG32_FLOAT;
+    elem[1].slot = 0;
+    elem[1].offset = 8;
+    elem[1].in_type = k3inputType::VERTEX;
+    elem[1].instance_step = 0;
+    state_desc.num_input_elements = 2;
+    state_desc.input_elements = elem;
+    state_desc.vertex_shader = vs;
+    state_desc.pixel_shader = ps;
+    state_desc.blend_state.blend_op[0].blend_enable = false;
+    sky_state = gfx->CreateGfxState(&state_desc);
+
     vs = gfx->CreateShaderFromCompiledFile("terrain_vs.cso");
     ps = gfx->CreateShaderFromCompiledFile("terrain_ps.cso");
     bind_params[1].view_set_desc.num_views = 3;
@@ -507,9 +609,36 @@ void App::Setup()
 
     k3uploadBuffer terrain_up_ib = gfx->CreateUploadBuffer();
     k3uploadBuffer terrain_up_vb = gfx->CreateUploadBuffer();
-    SetupTerrain(terrain_up_ib, terrain_up_vb, TERRAIN_RES_X, TERRAIN_RES_Y, 256, 256, NULL);
+    SetupTerrain(terrain_up_ib, terrain_up_vb, TERRAIN_RES_X, TERRAIN_RES_Y, 4096, 4096, NULL);
 
+    k3uploadBuffer sky_up_vb = gfx->CreateUploadBuffer();
+    float* sky_vb_data = (float*)sky_up_vb->MapForWrite(3 * 4 * sizeof(float));
+    float aspect = win->GetWidth() / (float)win->GetHeight();
+    float y_proj_angle = deg2rad(PROJ_ANGLE);
+    float x_proj_angle = aspect * y_proj_angle;
+    sky_vb_data[0] = -1.0f;
+    sky_vb_data[1] = 1.0f;
+    sky_vb_data[4] = -1.0f;
+    sky_vb_data[5] = -3.0f;
+    sky_vb_data[8] = 3.0f;
+    sky_vb_data[9] = 1.0f;
+    for (i = 0; i < 3; i++) {
+        sky_vb_data[4 * i + 2] = sky_vb_data[4 * i];
+        sky_vb_data[4 * i + 3] = sky_vb_data[4 * i + 1];
+    }
+    sky_up_vb->Unmap();
+    
+    memset(&bdesc, 0, sizeof(bdesc));
+    bdesc.size = 3 * 4 * sizeof(float);
+    bdesc.format = k3fmt::UNKNOWN;
+    bdesc.stride = 4 * sizeof(float);
+    sky_vb = gfx->CreateBuffer(&bdesc);
+    
     k3resource img_res;
+    sky_color_upload->GetDesc(&rdesc);
+    vdesc.view_index = view_index++;
+    sky_color_map = gfx->CreateSurface(&rdesc, NULL, &vdesc, NULL);
+
     terrain_diffuse_upload->GetDesc(&rdesc);
     vdesc.view_index = view_index++;
     terrain_diffuse_map = gfx->CreateSurface(&rdesc, NULL, &vdesc, NULL);
@@ -526,6 +655,16 @@ void App::Setup()
     cmd_buf->Reset();
     cmd_buf->TransitionResource(depth_surf->GetResource(), k3resourceState::RENDER_TARGET);
     cmd_buf->TransitionResource(scene->getLightBuffer()->GetResource(), k3resourceState::SHADER_BUFFER);
+
+    buffer_resource = sky_vb->GetResource();
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
+    cmd_buf->UploadBuffer(sky_up_vb, buffer_resource);
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COMMON);
+    buffer_resource = sky_color_map->GetResource();
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
+    cmd_buf->UploadImage(sky_color_upload, buffer_resource);
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COMMON);
+
     buffer_resource = terrain_ib->GetResource();
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadBuffer(terrain_up_ib, buffer_resource);
@@ -534,6 +673,7 @@ void App::Setup()
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadBuffer(terrain_up_vb, buffer_resource);
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COMMON);
+
     buffer_resource = terrain_diffuse_map->GetResource();
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadImage(terrain_diffuse_upload, buffer_resource);
@@ -634,32 +774,74 @@ void App::SetupTerrain(k3uploadBuffer up_ib, k3uploadBuffer up_vb, uint32_t res_
 
 void App::UpdateResources(uint32_t v)
 {
-    float* camera_data = (float*)cb_camera_upload[v]->MapForWrite(32 * sizeof(float));
+    camera_t* camera_data = (camera_t*)cb_camera_upload[v]->MapForWrite(sizeof(camera_t));
     float mat_data[16];
+    float view_zenith[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+    float y_axis[3] = { 0.0f, 1.0f, 0.0f };
+    float z_axis[3] = { 0.0f, 0.0f, 1.0f };
 
     if (scene->getNumCameras()) {
-        scene->getCameraView(camera_data, 0);
+        scene->getCameraView(camera_data->vp, 0);
         scene->getCameraProjection(mat_data, 0, false, true, true);
     } else {
-        float y_axis[3] = { 0.0f, 1.0f, 0.0f };
-        float z_axis[3] = { 0.0f, 0.0f, 1.0f };
-        k3m3_SetRotation(camera_data, deg2rad(eye_attitude_angle), y_axis);
+        k3m3_SetRotation(camera_data->vp, deg2rad(eye_attitude_angle), y_axis);
         k3m3_SetRotation(mat_data, deg2rad(eye_rotation_angle), z_axis);
-        k3m3_Mul(camera_data, mat_data, camera_data);
+        k3m3_Mul(camera_data->vp, mat_data, camera_data->vp);
         mat_data[0] = eye_distance; mat_data[1] = 0.0f; mat_data[2] = 0.0f;
-        k3mv3_Mul(mat_data, camera_data, mat_data);
+        k3mv3_Mul(mat_data, camera_data->vp, mat_data);
 
         //mat_data[0] = 2.0f; mat_data[1] = 2.0f; mat_data[2] = 2.0f; // eye position
         mat_data[4] = 0.0f; mat_data[5] = 0.0f; mat_data[6] = 0.0f;  // look at position
         mat_data[8] = z_axis[0]; mat_data[9] = z_axis[1]; mat_data[10] = z_axis[2]; // up direction
         float aspect = win->GetWidth() / (float)win->GetHeight();
-        k3m4_SetLookAtRH(camera_data, &(mat_data[0]), &(mat_data[4]), &(mat_data[8]));
-        k3m4_SetDXPerspectiveFovRevZRH(mat_data, deg2rad(60), aspect, 0.5f, INFINITY);
+        k3m4_SetLookAtRH(camera_data->vp, &(mat_data[0]), &(mat_data[4]), &(mat_data[8]));
+        k3m4_SetDXPerspectiveFovRevZRH(mat_data, deg2rad(PROJ_ANGLE), aspect, 0.5f, INFINITY);
     }
-    k3m4_Mul(camera_data, mat_data, camera_data);
-    memcpy(camera_data + 16, camera_data, 16 * sizeof(float));
-    k3m4_Inverse(camera_data);
+    // vp contains view matrix right now
+    k3mv4_Mul(view_zenith, camera_data->vp, view_zenith);
+    k3m4_Mul(camera_data->vp, mat_data, camera_data->vp);
+    memcpy(camera_data->ivp, camera_data->vp, 16 * sizeof(float));
+    k3m4_Inverse(camera_data->ivp);
+    camera_data->view_zenith[0] = view_zenith[0];
+    camera_data->view_zenith[1] = view_zenith[1];
+    camera_data->view_zenith[2] = view_zenith[2];
+    camera_data->sky_map_index = sky_color_map->GetSRVViewIndex();
     cb_camera_upload[v]->Unmap();
+
+    k3lightBufferData* lb_data = (k3lightBufferData*)cb_light_upload[v]->MapForWrite(sizeof(k3lightBufferData));
+    lb_data->position[0] = 1.0f;
+    lb_data->position[1] = 0.0f;
+    lb_data->position[2] = 0.0f;
+    k3m3_SetRotation(mat_data, deg2rad(light_attitude_angle), y_axis);
+    k3mv3_Mul(lb_data->position, mat_data, lb_data->position);
+    k3m3_SetRotation(mat_data, deg2rad(light_rotation_angle), z_axis);
+    k3mv3_Mul(lb_data->position, mat_data, lb_data->position);
+
+    // compute sun color
+    float sun_lerp = lb_data->position[2];  // zenith dot light_direction
+    if (sun_lerp <= SUN_COLOR_SIN_ATTITUDE[0]) {
+        lb_data->color[0] = SUN_COLOR[0][0];
+        lb_data->color[1] = SUN_COLOR[0][1];
+        lb_data->color[2] = SUN_COLOR[0][2];
+    } else {
+        uint32_t i;
+        for (i = 1; i < NUM_SUN_COLORS; i++) {
+            if (sun_lerp <= SUN_COLOR_SIN_ATTITUDE[i]) {
+                sun_lerp = (sun_lerp - SUN_COLOR_SIN_ATTITUDE[i - 1]) / (SUN_COLOR_SIN_ATTITUDE[i] - SUN_COLOR_SIN_ATTITUDE[i - 1]);
+                lb_data->color[0] = (1.0f - sun_lerp) * SUN_COLOR[i-1][0] + sun_lerp * SUN_COLOR[i][0];
+                lb_data->color[1] = (1.0f - sun_lerp) * SUN_COLOR[i-1][1] + sun_lerp * SUN_COLOR[i][1];
+                lb_data->color[2] = (1.0f - sun_lerp) * SUN_COLOR[i-1][2] + sun_lerp * SUN_COLOR[i][2];
+                break;
+            }
+        }
+    }
+    lb_data->intensity = 1000.0f;
+    lb_data->light_type = k3lightBufferData::DIRECTIONAL;
+    lb_data->cast_shadows = true;
+    lb_data->decay_start = 0.0f;
+    lb_data->decay_type = k3lightBufferData::DECAY_NONE;
+    lb_data->spot_angle = 45.0f;
+    cb_light_upload[v]->Unmap();
 
     uint32_t num_anims = scene->getNumAnims();
     uint32_t delta_t = timer->GetDeltaTime();
@@ -753,6 +935,10 @@ void App::UpdateResources(uint32_t v)
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadBuffer(cb_camera_upload[v], buffer_resource);
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_BUFFER);
+    buffer_resource = cb_light[v]->GetResource();
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
+    cmd_buf->UploadBuffer(cb_light_upload[v], buffer_resource);
+    cmd_buf->TransitionResource(buffer_resource, k3resourceState::SHADER_RESOURCE);
     buffer_resource = cb_obj[v]->GetResource();
     cmd_buf->TransitionResource(buffer_resource, k3resourceState::COPY_DEST);
     cmd_buf->UploadBuffer(cb_obj_upload[v], buffer_resource);
@@ -852,7 +1038,7 @@ void App::Display()
     cmd_buf->SetComputeConstantBuffer(0, cb_camera[v]);
     cmd_buf->SetComputeShaderView(1, scene->getBoneTexture());
     cmd_buf->SetComputeConstantBuffer(2, cb_obj[v]);
-    cmd_buf->SetComputeConstantBuffer(4, scene->getLightBuffer());
+    cmd_buf->SetComputeConstantBuffer(4, cb_light[v]);
     cmd_buf->SetComputeConstantBuffer(5, cb_bone);
     cmd_buf->SetComputeConstantBuffer(6, cb_indirect_args);
     cmd_buf->SetComputeConstantBuffer(7, cb_draw_count);
@@ -869,7 +1055,7 @@ void App::Display()
         cmd_buf->SetComputeConstantBuffer(0, cb_camera[v]);
         cmd_buf->SetComputeShaderView(1, scene->getBoneTexture());
         cmd_buf->SetComputeConstantBuffer(2, cb_obj[v]);
-        cmd_buf->SetComputeConstantBuffer(4, scene->getLightBuffer());
+        cmd_buf->SetComputeConstantBuffer(4, cb_light[v]);
         cmd_buf->SetComputeConstantBuffer(5, cb_bone);
         cmd_buf->ComputeDispatch(1, scene->getNumObjects(), 1);
     }
@@ -888,7 +1074,7 @@ void App::Display()
     cmd_buf->SetConstantBuffer(0, cb_camera[v]);
     cmd_buf->SetShaderView(1, scene->getTexture(0));
     cmd_buf->SetConstantBuffer(2, cb_obj[v]);
-    cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
+    cmd_buf->SetConstantBuffer(4, cb_light[v]);
     if (scene->getNumBones()) {
 #ifdef GPU_ANIMATION
         cmd_buf->SetConstantBuffer(5, cb_bone);
@@ -924,7 +1110,7 @@ void App::Display()
     cmd_buf->SetVertexBuffer(0, terrain_vb);
     cmd_buf->SetConstantBuffer(0, cb_camera[v]);
     cmd_buf->SetShaderView(1, terrain_diffuse_map);
-    cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
+    cmd_buf->SetConstantBuffer(4, cb_light[v]);
     cmd_buf->Draw(6 * TERRAIN_RES_X * TERRAIN_RES_Y);
 
     cmd_buf->SetGfxState(fur_state);
@@ -935,7 +1121,7 @@ void App::Display()
     cmd_buf->SetConstantBuffer(0, cb_camera[v]);
     cmd_buf->SetShaderView(1, scene->getTexture(0));
     cmd_buf->SetConstantBuffer(2, cb_obj[v]);
-    cmd_buf->SetConstantBuffer(4, scene->getLightBuffer());
+    cmd_buf->SetConstantBuffer(4, cb_light[v]);
     uint32_t i;
     for (i = 0; i < scene->getNumObjects(); i++) {
         if (scene->getVisibility(i) > 0.5f && scene->getEmissiveMapIndex(i) != 0xffffffff) {
@@ -947,6 +1133,15 @@ void App::Display()
             }
         }
     }
+
+    cmd_buf->SetGfxState(sky_state);
+    cmd_buf->SetIndexBuffer(NULL);
+    cmd_buf->SetVertexBuffer(0, sky_vb);
+    cmd_buf->SetConstantBuffer(0, cb_camera[v]);
+    cmd_buf->SetShaderView(1, scene->getTexture(0));
+    cmd_buf->SetConstantBuffer(2, cb_obj[v]);
+    cmd_buf->SetConstantBuffer(4, cb_light[v]);
+    cmd_buf->Draw(3);
 
     cmd_buf->TransitionResource(back_buffer_resource, k3resourceState::COMMON);
     cmd_buf->Close();
@@ -993,6 +1188,12 @@ void App::MouseMove(uint32_t x, uint32_t y)
             if (eye_attitude_angle > 89.0f) eye_attitude_angle = 89.0f;
             if (eye_attitude_angle < -89.0f) eye_attitude_angle = -89.0f;
         }
+    }
+    if (mouse_button & 0x2) {
+        light_rotation_angle += ((float)x - last_mouse_x) / 4.0f;
+        light_attitude_angle += ((float)y - last_mouse_y) / 4.0f;
+        if (light_attitude_angle > 89.0f) light_attitude_angle = 89.0f;
+        if (light_attitude_angle < -89.0f) light_attitude_angle = -89.0f;
     }
     last_mouse_x = x;
     last_mouse_y = y;

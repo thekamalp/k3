@@ -7,6 +7,8 @@ add_executable (animtest animtest.cpp
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/visibility_cs.cso
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/anim3d_cs.cso
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/anim3d_load_cs.cso
+	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/sky_vs.cso
+	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/sky_ps.cso
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/terrain_vs.cso
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/terrain_ps.cso
 	${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fur_vs.cso
@@ -36,6 +38,8 @@ add_hlsl_shader(ps_6_0 "shaders/anim3d.hlsl" "anim3d_ps.cso" "ps_main" "")
 add_hlsl_shader(cs_6_0 "shaders/anim3d.hlsl" "visibility_cs.cso" "cs_visibility" "")
 add_hlsl_shader(cs_6_0 "shaders/anim3d.hlsl" "anim3d_cs.cso" "cs_main" "")
 add_hlsl_shader(cs_6_0 "shaders/anim3d.hlsl" "anim3d_load_cs.cso" "cs_main" "-D USE_LOAD")
+add_hlsl_shader(vs_6_0 "shaders/anim3d.hlsl" "sky_vs.cso" "sky_vs" "")
+add_hlsl_shader(ps_6_0 "shaders/anim3d.hlsl" "sky_ps.cso" "sky_ps" "")
 add_hlsl_shader(vs_6_0 "shaders/anim3d.hlsl" "terrain_vs.cso" "terrain_vs" "")
 add_hlsl_shader(ps_6_0 "shaders/anim3d.hlsl" "terrain_ps.cso" "terrain_ps" "")
 add_hlsl_shader(vs_6_0 "shaders/anim3d.hlsl" "fur_vs.cso" "vs_fur" "")
