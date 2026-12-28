@@ -7406,6 +7406,15 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
             if (mesh_impl->_model[dst_i].normal_map_index < src_mesh_impl->_num_textures) {
                 mesh_impl->_model[dst_i].normal_map_index += tex_index_delta;
             }
+            if (mesh_impl->_model[dst_i].roughness_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].roughness_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].metalness_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].metalness_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].emissive_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].emissive_map_index += tex_index_delta;
+            }
             if (mesh_impl->_model[dst_i].parent < src_mesh_impl->_num_models) {
                 mesh_impl->_model[dst_i].parent += num_models_so_far;
             }
@@ -7437,6 +7446,15 @@ K3API k3mesh k3gfxObj::CreateMeshConcat(k3meshConcatDesc* desc)
             }
             if (mesh_impl->_model[dst_i].normal_map_index < src_mesh_impl->_num_textures) {
                 mesh_impl->_model[dst_i].normal_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].roughness_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].roughness_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].metalness_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].metalness_map_index += tex_index_delta;
+            }
+            if (mesh_impl->_model[dst_i].emissive_map_index < src_mesh_impl->_num_textures) {
+                mesh_impl->_model[dst_i].emissive_map_index += tex_index_delta;
             }
             if (mesh_impl->_model[dst_i].parent < src_mesh_impl->_num_models) {
                 mesh_impl->_model[dst_i].parent += num_models_so_far;

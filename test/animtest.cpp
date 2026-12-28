@@ -235,7 +235,7 @@ void App::Setup()
     mdesc.num_custom_anim_props = 2;
     mdesc.custom_anim_prop_name = custom_anim_prop_names;
     meshes[0] = gfx->CreateMeshAS(&mdesc);
-    mdesc.name = "african-elephant-exp2.fbx";
+    mdesc.name = "west-african-lionness.glb";
     meshes[1] = gfx->CreateMeshAS(&mdesc);
     k3meshConcatDesc mconcatDesc = { 0 };
     mconcatDesc.meshes = meshes;
@@ -287,7 +287,7 @@ void App::Setup()
     eye_rotation_angle = 45.0f;
     eye_attitude_angle = 45.0f;
     light_rotation_angle = 45.0f;
-    light_attitude_angle = 0.0f;
+    light_attitude_angle = 45.0f;
     fence = gfx->CreateFence();
 
     k3bufferDesc bdesc = { 0 };
