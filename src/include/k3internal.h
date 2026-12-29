@@ -16,6 +16,8 @@
 #include "fbx.h"
 #include "dsp.h"
 #include "../flac/foxen-flac.h"
+#include <zlib.h>
+#include <zstd.h>
 
 const uint32_t K3_MATH_STATIC_ARRAY_SIZE = 16;
 

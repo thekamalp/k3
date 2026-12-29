@@ -65,7 +65,7 @@ if(WIN32)
 	file (GLOB SOURCE_DX12  "src/gfx/dx12/*.cpp")
 	set (SOURCE_PLATFORM ${SOURCE_WIN32} ${SOURCE_DX12})
 	set (GFX_LINK_LIB d3d12 dxgi d3dcompiler)
-	set (LINK_LIB dsound hid dxguid winmm zlib ${FT_LIB} ${GFX_LINK_LIB} ${GAMEINPUT_DIR}/lib/x64/GameInput.lib "$<IF:$<CONFIG:Debug>,assimp-x64d,assimp-x64>")
+	set (LINK_LIB dsound hid dxguid winmm zlib libzstd_static ${FT_LIB} ${GFX_LINK_LIB} ${GAMEINPUT_DIR}/lib/x64/GameInput.lib "$<IF:$<CONFIG:Debug>,assimp-x64d,assimp-x64>")
 endif()
 
 add_library(${PROJ} SHARED ${SOURCE_COMMON} ${SOURCE_IMAGE} ${SOURCE_JPG} ${SOURCE_MATH} ${SOURCE_GFX} ${SOURCE_FLAC} ${SOURCE_SOUND} ${SOURCE_PLATFORM})

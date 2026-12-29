@@ -205,7 +205,7 @@ void App::Setup()
     k3resource buffer_resource = vertex_buffer->GetResource();
 
     k3uploadImage img = gfx->CreateUploadImage();
-    k3imageObj::LoadFromFile(img, "..\\test\\assets\\Desert253_rgba8.DDS");
+    k3imageObj::LoadFromFile(img, "..\\test\\assets\\Desert253_rgba8.ktx2");
     k3resourceDesc rdesc;
     img->GetDesc(&rdesc);
     k3viewDesc vdesc;

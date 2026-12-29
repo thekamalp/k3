@@ -6979,7 +6979,9 @@ K3API k3mesh k3gfxObj::CreateMeshAS(k3meshDesc* desc)
 
                 if (i < scene->mNumTextures) {
                     // embedded texture
-                    if (scene->mTextures[i]->CheckFormat("jpg") || scene->mTextures[i]->CheckFormat("png")) {
+                    if (scene->mTextures[i]->CheckFormat("jpg") ||
+                        scene->mTextures[i]->CheckFormat("png") ||
+                        scene->mTextures[i]->CheckFormat("kx2")) {
                         k3imageObj::LoadFromFileMemory(up_image[v], scene->mTextures[i]->pcData, scene->mTextures[i]->mWidth);
                     } else {
                         k3imageObj::LoadFromMemory(up_image[v], scene->mTextures[i]->mWidth, scene->mTextures[i]->mHeight, 1, 0, 0, k3fmt::BGRA8_UNORM, scene->mTextures[i]->pcData);
